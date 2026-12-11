@@ -104,8 +104,9 @@ fi
 
 for FILE in "$TARBALL" "target/release/bundle/dmg/Plico_${VERSION}_${ARCH}.dmg"; do
   echo "  上传 $(basename "$FILE")"
+  # access_token 必须也走 -F：和 multipart 混用 --data-urlencode 会被 Gitee 当表单字段丢掉
   curl -s -X POST "$API/releases/$RELEASE_ID/attach_files" \
-    --data-urlencode "access_token=$TOKEN" \
+    -F "access_token=$TOKEN" \
     -F "file=@$FILE" >/dev/null
 done
 
