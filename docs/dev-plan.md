@@ -432,3 +432,12 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
 - 许可处置：`bundle.resources` 同时带 `7zz-License.txt`（官方原文，含 LGPL 与 unRAR 限制说明）和 `LGPL-2.1.txt`（全文），均落在 `Contents/Resources/binaries/`；README 写明源码获取地址与两条限制（不得用 unRAR 重造 RAR 压缩、改动后不得以 7-Zip 之名分发）。
 - 只用子进程调用，不链接其代码，Plico 主体保持 MIT/Apache 双许可；后续若要换版本，替换 `src-tauri/binaries/` 下文件后重跑 `scripts/build-finder-sync.sh` 重签内层二进制。
 - 代价：成品体积 +5.4MB（约 16MB），启动时首次加密 7z 写入会多一次进程拉起开销。
+
+**读取 `-mhe=on`（加密头 7z）**
+
+- 允许写入边 `-mhe=off` 由用户确认保留；读取侧补上 `-mhe=on`。`sevenz-rust` 本身能解密加密头，只要把密码交给 `SevenZReader::new`，所以不需要再多桥一层 CLI。
+- `SevenZReader::open_with_password` 三态：不带密码且头部加密 → 交一个「锁定」读取器（条目为空、`info.headerEncrypted = true`），界面据此弹密码框；带对密码 → 正常列条目，同时用「无密码能否打开」反推出 `headerEncrypted`；带错密码 → 统一报 `BadPassword`（不能报成包损坏）。
+- `plico_formats::open_with_password` 是把密码透到格式层的唯一入口；`extract` / `verify` 直接吃 `options.password`，不需要两套路径。
+- Tauri 侧缓存按「锁定态 / 解锁态」分开存：同一个包重新打开时不会命中上次解锁的条目、却拿不到密码。
+- 前端：`archive_info` / `archive_list` / `archive_neighbor` 都带 `password`；`setPassword` 时若 `headerEncrypted` 且条目为 0，触发 `unlockHeader()` 重读 info 与第一页；加密头未解锁时不去取页，避免闪「没有匹配的条目」。
+- 测试：`seven_zip_header_encrypted`（用 7zz 现造 `-mhe=on` 包）覆盖锁定态、解锁、错密码、解压落盘、校验五条路径；没有 7zz 时跳过。

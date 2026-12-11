@@ -726,3 +726,63 @@ fn seven_zip_password_roundtrip() {
     let err = verify(&archive, Some("nope"), &mut |_| {}, &|| false).unwrap_err();
     assert!(matches!(err, PlicoError::BadPassword), "{err:?}");
 }
+
+/// 加密头（`-mhe=on`）：不给密码连文件名都读不到，给了才列出目录。
+///
+/// 手工用 7zz 造包——Plico 自己写 7z 时固定 `-mhe=off`，造不出这种。
+#[test]
+fn seven_zip_header_encrypted() {
+    use plico_core::PlicoError;
+    use plico_formats::open_with_password;
+
+    let Some(sevenz) = plico_formats::find_7zz() else {
+        eprintln!("跳过：本机没有 7zz（加密头样本要它来造）");
+        return;
+    };
+
+    let dir = temp_dir("7z-mhe");
+    let src = sample_tree(&dir);
+    let archive = dir.join("header.7z");
+
+    let output = std::process::Command::new(&sevenz)
+        .arg("a")
+        .arg("-pheader-123")
+        .arg("-mhe=on")
+        .arg(&archive)
+        .arg(&src)
+        .output()
+        .expect("跑不动 7zz");
+    assert!(output.status.success(), "7zz 造包失败: {:?}", output);
+
+    // 没密码：不报错，交一个锁定态回去，界面据此弹密码框
+    let locked = open(&archive).unwrap();
+    assert!(locked.info().header_encrypted, "应识别为加密头");
+    assert!(locked.info().encrypted);
+    assert!(locked.entries().is_empty(), "加密头不该泄漏文件名");
+    let err = locked.read_entry("docs/a.txt", None, None).unwrap_err();
+    assert!(matches!(err, PlicoError::PasswordRequired), "{err:?}");
+
+    // 带密码：条目表、内容、解压、校验都要通
+    let reader = open_with_password(&archive, Some("header-123")).unwrap();
+    assert!(reader.info().header_encrypted);
+    assert_eq!(reader.entries().iter().filter(|e| !e.is_dir).count(), 2);
+    assert_eq!(
+        reader.read_entry("docs/a.txt", None, Some("header-123")).unwrap(),
+        b"hello plico\n"
+    );
+
+    // 密码不对：要判成密码错，不能说包损坏
+    let err = open_with_password(&archive, Some("nope")).err().expect("错误密码应失败");
+    assert!(matches!(err, PlicoError::BadPassword), "{err:?}");
+
+    let dest = dir.join("out");
+    let mut options = ExtractOptions::new(&dest);
+    options.password = Some("header-123".to_string());
+    extract(&archive, &options, &mut |_| {}, &|| false).unwrap();
+    assert_eq!(fs::read(dest.join("docs/a.txt")).unwrap(), b"hello plico\n");
+    assert_eq!(fs::read(dest.join("docs/sub/b.txt")).unwrap(), b"second file\n");
+
+    verify(&archive, Some("header-123"), &mut |_| {}, &|| false).unwrap();
+    let err = verify(&archive, Some("nope"), &mut |_| {}, &|| false).unwrap_err();
+    assert!(matches!(err, PlicoError::BadPassword), "{err:?}");
+}

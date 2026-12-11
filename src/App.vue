@@ -468,6 +468,7 @@ async function moveSelection(delta: number) {
       store.sort,
       store.desc,
       store.collapsed,
+      store.password,
     );
     if (!next) return;
     store.selection = [next.path];

@@ -29,7 +29,7 @@ cargo run -p plico-cli -- l tests/fixtures/sample.zip
 ## 已完成 / 未完成
 
 - 已完成：魔数 + 复合格式探测、全格式读取、流式解压与进度/取消、挑条目解压、校验、7 种写入格式、zip AES-256 加密与密码弹窗、分页列表、排序筛选、目录树折叠、文本/图片（可缩放平移）/PDF 预览、Finder 风界面。
-- 未完成：rar 读取、`-mhe=on` 加密 7z 的读取、最近打开 / 压缩记录。见 `docs/dev-plan.md`。
+- 未完成：rar 读取、最近打开 / 压缩记录的整理。见 `docs/dev-plan.md`。
 
 ## 检查更新
 
@@ -67,7 +67,7 @@ plic x a.zip --entry docs/a.txt -C out   # 只解压指定条目
 ```
 
 支持读取：zip / 7z / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / gz / bz2 / xz / zst。
-支持写入：zip（AES-256 加密）/ 7z（含加密，走随包的 7-Zip `7zz`，只能 `-mhe=off` 即文件名不加密、不支持分卷）/ tar / tar.gz / tar.bz2 / tar.xz / tar.zst，以及单文件流 gz / bz2 / xz / zst（`plic c`，一次一个文件，不支持分卷）。
+支持写入：zip（AES-256 加密）/ 7z（含加密，走随包的 7-Zip `7zz`，写出来是 `-mhe=off` 即文件名不加密、不支持分卷；读取则 `-mhe=on` 的加密头包也认，输密码后才列目录）/ tar / tar.gz / tar.bz2 / tar.xz / tar.zst，以及单文件流 gz / bz2 / xz / zst（`plic c`，一次一个文件，不支持分卷）。
 
 ## Finder 服务
 

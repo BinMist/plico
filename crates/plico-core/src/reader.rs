@@ -11,6 +11,10 @@ pub struct ArchiveInfo {
     pub total_size: u64,
     pub total_compressed: u64,
     pub encrypted: bool,
+    /// 7z 的加密头（`-mhe=on`）：不先解锁连文件名都看不到，
+    /// 这时条目表要等密码输入后才能读出来。
+    #[serde(default)]
+    pub header_encrypted: bool,
 }
 
 impl ArchiveInfo {
@@ -21,6 +25,7 @@ impl ArchiveInfo {
             total_size: entries.iter().filter(|e| !e.is_dir).map(|e| e.size).sum(),
             total_compressed: entries.iter().map(|e| e.compressed).sum(),
             encrypted: entries.iter().any(|e| e.encrypted),
+            header_encrypted: false,
         }
     }
 

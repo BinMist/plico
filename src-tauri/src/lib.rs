@@ -43,6 +43,11 @@ struct CachedArchive {
     path: String,
     info: ArchiveInfo,
     entries: Vec<Entry>,
+    /// 加密头且还没解锁：条目为空，等带密码重开
+    locked: bool,
+    /// 是不是带着密码打开的。解锁态与锁定态不共用缓存，
+    /// 否则重新打开同一个包会直接看到上次解锁的条目、却拿不到密码。
+    unlocked: bool,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -53,19 +58,28 @@ struct EntryPage {
     entries: Vec<Entry>,
 }
 
-fn cached_archive(cache: &ArchiveCache, path: &str) -> Result<Arc<CachedArchive>, String> {
+/// 取缓存里的归档；带密码时不允许命中锁定态，必须重新打开一次。
+fn cached_archive(
+    cache: &ArchiveCache,
+    path: &str,
+    password: Option<&str>,
+) -> Result<Arc<CachedArchive>, String> {
+    let unlocked = password.map(|value| !value.is_empty()).unwrap_or(false);
     if let Ok(guard) = cache.current.lock() {
         if let Some(hit) = guard.as_ref() {
-            if hit.path == path {
+            if hit.path == path && hit.unlocked == unlocked {
                 return Ok(hit.clone());
             }
         }
     }
-    let reader = plico_formats::open(Path::new(path)).map_err(|e| e.to_string())?;
+    let reader = plico_formats::open_with_password(Path::new(path), password)
+        .map_err(|e| e.to_string())?;
     let fresh = Arc::new(CachedArchive {
         path: path.to_string(),
         info: reader.info().clone(),
         entries: reader.entries().to_vec(),
+        locked: reader.info().header_encrypted && reader.entries().is_empty(),
+        unlocked,
     });
     if let Ok(mut guard) = cache.current.lock() {
         *guard = Some(fresh.clone());
@@ -202,8 +216,9 @@ fn archive_info(
     app: tauri::AppHandle,
     cache: State<'_, ArchiveCache>,
     path: String,
+    password: Option<String>,
 ) -> Result<ArchiveInfo, String> {
-    let archive = cached_archive(&cache, &path)?;
+    let archive = cached_archive(&cache, &path, password.as_deref())?;
     let info = archive.info.clone();
     history::record_opened(&app, &path, info.entry_count, info.total_size);
     Ok(info)
@@ -232,8 +247,9 @@ fn archive_list(
     sort: Option<String>,
     desc: Option<bool>,
     collapsed: Option<Vec<String>>,
+    password: Option<String>,
 ) -> Result<EntryPage, String> {
-    let archive = cached_archive(&cache, &path)?;
+    let archive = cached_archive(&cache, &path, password.as_deref())?;
     let indices = view_indices(
         &cache,
         &archive,
@@ -280,7 +296,8 @@ fn archive_entry(
     limit: Option<usize>,
     password: Option<String>,
 ) -> Result<EntryPreview, String> {
-    let reader = plico_formats::open(Path::new(&path)).map_err(|e| e.to_string())?;
+    let reader = plico_formats::open_with_password(Path::new(&path), password.as_deref())
+        .map_err(|e| e.to_string())?;
     let max = limit.unwrap_or(8 * 1024 * 1024).min(64 * 1024 * 1024);
     let bytes = reader
         .read_entry(&entry, Some(max + 1), password.as_deref())
@@ -323,8 +340,9 @@ fn archive_neighbor(
     sort: Option<String>,
     desc: Option<bool>,
     collapsed: Option<Vec<String>>,
+    password: Option<String>,
 ) -> Result<Option<Neighbor>, String> {
-    let archive = cached_archive(&cache, &path)?;
+    let archive = cached_archive(&cache, &path, password.as_deref())?;
     let indices = view_indices(
         &cache,
         &archive,
@@ -868,6 +886,8 @@ mod tests {
                 path: path.to_string(),
                 info,
                 entries,
+                locked: false,
+                unlocked: false,
             }
         }
 
@@ -887,15 +907,19 @@ mod tests {
     use super::*;
 
     fn archive_with(entries: &[(&str, u64, u64)]) -> CachedArchive {
+        let info = ArchiveInfo {
+            format: "zip".to_string(),
+            entry_count: entries.len(),
+            total_size: entries.iter().map(|e| e.1).sum(),
+            total_compressed: entries.iter().map(|e| e.2).sum(),
+            encrypted: false,
+            header_encrypted: false,
+        };
         CachedArchive {
             path: "/tmp/fake.zip".to_string(),
-            info: ArchiveInfo {
-                format: "zip".to_string(),
-                entry_count: entries.len(),
-                total_size: entries.iter().map(|e| e.1).sum(),
-                total_compressed: entries.iter().map(|e| e.2).sum(),
-                encrypted: false,
-            },
+            info,
+            locked: false,
+            unlocked: false,
             entries: entries
                 .iter()
                 .map(|(path, size, compressed)| {

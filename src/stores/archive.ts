@@ -219,16 +219,16 @@ export const useArchiveStore = defineStore("archive", {
         this.path = path;
         this.info = info;
         this.password = null;
-        // 条目列表不需要密码，但预览/解压需要，先问清楚省得每次报错
+        // 普通加密包条目表是明文的，先问密码省得每次报错；
+        // 加密头（-mhe=on）连文件名都读不到，必须等密码才能列目录
         this.needPassword = info.encrypted;
         this.query = "";
         this.sort = null;
         this.desc = false;
         this.collapsed = [];
         this.viewId += 1;
-        // 首屏等回来再撤 loading：否则 loading 先落成 false、total 还是 0，
-        // 会闪一下「没有匹配的条目」
-        await this.loadPage(0);
+        // 加密头还没解锁时条目表为空，先别去取，免得闪「没有匹配的条目」
+        if (!(info.headerEncrypted && info.entryCount === 0)) await this.loadPage(0);
       } catch (err) {
         this.error = err instanceof Error ? err.message : String(err);
         this.path = null;
@@ -320,6 +320,7 @@ export const useArchiveStore = defineStore("archive", {
           this.sort,
           this.desc,
           this.collapsed,
+          this.password,
         );
         // 筛选/排序已经变了，这页是过期数据，丢掉
         if (viewId !== this.viewId) return;
@@ -506,6 +507,31 @@ export const useArchiveStore = defineStore("archive", {
       this.password = password;
       this.needPassword = false;
       this.error = null;
+      // 加密头的包这一刻才拿得到条目表：带着密码重读 info 再取第一页
+      if (this.path && this.info?.headerEncrypted && this.info.entryCount === 0) {
+        void this.unlockHeader();
+      }
+    },
+
+    /** 加密头解锁：重读 info 与列表。 */
+    async unlockHeader() {
+      if (!this.path) return;
+      const viewId = this.viewId;
+      this.loading = true;
+      try {
+        const info = await readArchiveInfo(this.path, this.password);
+        if (viewId !== this.viewId) return;
+        this.info = info;
+        this.pages = {};
+        this.total = 0;
+        this.viewId += 1;
+        await this.loadPage(0);
+      } catch (err) {
+        this.error = err instanceof Error ? err.message : String(err);
+        this.needPassword = true;
+      } finally {
+        this.loading = false;
+      }
     },
 
     /** 密码被拒（解压或预览时报“密码错误”），重新问一次。 */

@@ -32,6 +32,7 @@ export function listArchive(
   sort: SortField = null,
   desc = false,
   collapsed: string[] = [],
+  password: string | null = null,
 ): Promise<EntryPage> {
   return invoke<EntryPage>("archive_list", {
     path,
@@ -41,6 +42,7 @@ export function listArchive(
     sort,
     desc,
     collapsed,
+    password,
   });
 }
 
@@ -54,8 +56,11 @@ export function readEntry(
   return invoke<EntryPreview>("archive_entry", { path, entry, limit, password });
 }
 
-export function readArchiveInfo(path: string): Promise<ArchiveInfo> {
-  return invoke<ArchiveInfo>("archive_info", { path });
+export function readArchiveInfo(
+  path: string,
+  password: string | null = null,
+): Promise<ArchiveInfo> {
+  return invoke<ArchiveInfo>("archive_info", { path, password });
 }
 
 export async function pickDirectory(title: string): Promise<string | null> {
@@ -174,6 +179,7 @@ export function archiveNeighbor(
   sort: SortField = null,
   desc = false,
   collapsed: string[] = [],
+  password: string | null = null,
 ): Promise<Neighbor | null> {
   return invoke<Neighbor | null>("archive_neighbor", {
     path,
@@ -183,6 +189,7 @@ export function archiveNeighbor(
     sort,
     desc,
     collapsed,
+    password,
   });
 }
 

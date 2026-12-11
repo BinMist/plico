@@ -113,11 +113,17 @@ pub fn detect_format(path: &Path) -> Format {
 /// 未实现的格式返回 `Unsupported` 而不是假装成功——GUI 依赖这个区分
 /// 来显示“能预览但暂时不能解压”，而不是笼统的打开失败。
 pub fn open(path: &Path) -> Result<Box<dyn ArchiveReader>> {
+    open_with_password(path, None)
+}
+
+/// 带密码打开。只有 7z 的加密头需要它：不给密码时 `open` 拿到的是
+/// 一个条目为空的锁定读取器，界面据此去问密码，再带密码重开一次。
+pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Box<dyn ArchiveReader>> {
     let joined = materialize(path)?;
     let path = joined.as_path();
     match detect_format(path) {
         Format::Zip => Ok(Box::new(ZipReader::open(path)?)),
-        Format::SevenZip => Ok(Box::new(SevenZReader::open(path)?)),
+        Format::SevenZip => Ok(Box::new(SevenZReader::open_with_password(path, password)?)),
         Format::Tar => Ok(Box::new(TarReader::open(path, Layer::None)?)),
         Format::TarGz => Ok(Box::new(TarReader::open(path, Layer::Gzip)?)),
         Format::TarBz2 => Ok(Box::new(TarReader::open(path, Layer::Bzip2)?)),
@@ -143,7 +149,8 @@ pub fn extract(
     let path = joined.as_path();
     match detect_format(path) {
         Format::Zip => ZipReader::open(path)?.extract(options, on_progress, should_cancel),
-        Format::SevenZip => SevenZReader::open(path)?.extract(options, on_progress, should_cancel),
+        Format::SevenZip => SevenZReader::open_with_password(path, options.password.as_deref())?
+            .extract(options, on_progress, should_cancel),
         Format::Tar => TarReader::open(path, Layer::None)?.extract(options, on_progress, should_cancel),
         Format::TarGz => {
             TarReader::open(path, Layer::Gzip)?.extract(options, on_progress, should_cancel)
@@ -182,7 +189,9 @@ pub fn verify(
     let path = joined.as_path();
     match detect_format(path) {
         Format::Zip => ZipReader::open(path)?.verify(password, on_progress, should_cancel),
-        Format::SevenZip => SevenZReader::open(path)?.verify(password, should_cancel),
+        Format::SevenZip => {
+            SevenZReader::open_with_password(path, password)?.verify(password, should_cancel)
+        }
         Format::Tar => TarReader::open(path, Layer::None)?.verify(on_progress, should_cancel),
         Format::TarGz => TarReader::open(path, Layer::Gzip)?.verify(on_progress, should_cancel),
         Format::TarBz2 => TarReader::open(path, Layer::Bzip2)?.verify(on_progress, should_cancel),

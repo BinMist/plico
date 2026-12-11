@@ -15,6 +15,8 @@ export interface ArchiveInfo {
   totalSize: number;
   totalCompressed: number;
   encrypted: boolean;
+  /** 7z 加密头（`-mhe=on`）：不给密码连文件名都读不到 */
+  headerEncrypted?: boolean;
 }
 
 /** 列表排序字段；`null` 表示按归档内的自然顺序（目录结构顺序）。 */

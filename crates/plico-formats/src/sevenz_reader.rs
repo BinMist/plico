@@ -17,14 +17,53 @@ pub struct SevenZReader {
     path: PathBuf,
     info: ArchiveInfo,
     entries: Vec<Entry>,
+    /// 加密头（`-mhe=on`）且还没给密码：连文件名都拿不到，
+    /// 条目表要等 caller 带着密码重新打开。
+    locked: bool,
 }
 
 impl SevenZReader {
     pub fn open(path: &Path) -> Result<Self> {
-        let archive = load(path, None)?;
+        Self::open_with_password(path, None)
+    }
+
+    /// 带密码打开。加密头的包在没密码时只能拿到一个「锁定」的读取器：
+    /// 条目为空、标 `headerEncrypted`，由界面去问密码。
+    pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Self> {
+        let archive = match load(path, password) {
+            Ok(archive) => archive,
+            Err(err) => {
+                // 加密头：连条目表都读不出来。没给密码就交个锁定态回去，
+                // 给了密码还打不开，那才是密码不对或者包坏了。
+                if password.map(|v| v.is_empty()).unwrap_or(true)
+                    && matches!(err, PlicoError::PasswordRequired)
+                {
+                    let mut info = ArchiveInfo::new(Format::SevenZip, &[]);
+                    info.encrypted = true;
+                    info.header_encrypted = true;
+                    info.fill_compressed_from_archive(
+                        std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+                    );
+                    return Ok(Self {
+                        path: path.to_path_buf(),
+                        info,
+                        entries: Vec::new(),
+                        locked: true,
+                    });
+                }
+                // 给了密码还说要密码，只能是密码不对
+                return Err(hint_password(err, password));
+            }
+        };
+
         // sevenz-rust 不暴露块内容方法，AES 只能自己认：7z 的加密方法 ID 是
         // 06 F1 07 01，编码头就在文件开头，扫一下就能知道内容是否加密。
+        // 已经带密码进来时，内容是否加密由「无密码能不能读」决定，用不带密码的
+        // 那次探测来判，避免把已解锁的包误标成加密。
         let encrypted = looks_encrypted(path);
+        // 带密码能开、不带密码开不了，说明头部本身也加密了（-mhe=on）
+        let header_encrypted = password.map(|value| !value.is_empty()).unwrap_or(false)
+            && matches!(load(path, None).err(), Some(PlicoError::PasswordRequired));
         let mut entries = Vec::with_capacity(archive.archive().files.len());
         for file in &archive.archive().files {
             let mut entry = to_entry(file);
@@ -33,11 +72,13 @@ impl SevenZReader {
         }
         let mut info = ArchiveInfo::new(Format::SevenZip, &entries);
         info.encrypted = encrypted;
+        info.header_encrypted = header_encrypted;
         info.fill_compressed_from_archive(std::fs::metadata(path).map(|m| m.len()).unwrap_or(0));
         Ok(Self {
             path: path.to_path_buf(),
             info,
             entries,
+            locked: false,
         })
     }
 
@@ -47,6 +88,9 @@ impl SevenZReader {
         on_progress: &mut dyn FnMut(Progress),
         should_cancel: &dyn Fn() -> bool,
     ) -> Result<ExtractReport> {
+        if self.locked {
+            return Err(PlicoError::PasswordRequired);
+        }
         let mut archive = load(&self.path, options.password.as_deref())?;
 
         let mut report = ExtractReport::default();
@@ -139,6 +183,9 @@ impl SevenZReader {
         password: Option<&str>,
         should_cancel: &dyn Fn() -> bool,
     ) -> Result<u64> {
+        if self.locked {
+            return Err(PlicoError::PasswordRequired);
+        }
         let mut archive = load(&self.path, password)?;
         let mut bytes = 0u64;
         let mut failure: Option<PlicoError> = None;
@@ -187,6 +234,9 @@ impl ArchiveReader for SevenZReader {
         limit: Option<usize>,
         password: Option<&str>,
     ) -> Result<Vec<u8>> {
+        if self.locked {
+            return Err(PlicoError::PasswordRequired);
+        }
         let target = normalize_name(path);
         match self.read_entry_once(&target, limit, password, true) {
             Ok(bytes) => Ok(bytes),
