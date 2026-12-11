@@ -218,11 +218,14 @@ defineExpose({ accept, setDragging });
 
 <style scoped>
 .home-foot {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 2px 2px;
+  height: 24px;
+  padding: 0 18px 6px;
   font-size: 10px;
+  line-height: 18px;
   color: var(--text-tertiary, rgba(0, 0, 0, 0.38));
 }
 
@@ -315,15 +318,16 @@ defineExpose({ accept, setDragging });
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 12px 18px 14px;
+  padding: 12px 18px 6px;
+  overflow: hidden;
 }
 
 .drop-zone {
-  flex: none;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 116px;
   padding: 0;
   border: 2px dashed rgba(0, 0, 0, 0.2);
   border-radius: 8px;

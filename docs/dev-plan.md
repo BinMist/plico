@@ -416,3 +416,12 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
 - 格式补齐已完成（7z / 单文件流 / tar 复合格式）。
 - 创建归档已完成：CLI `plic a`、`plic t`，GUI「压缩…」面板。
 - `archive_list` 已改 offset/limit 分页。
+
+**P5・检查更新（2026-12-11）**
+
+- 仓库托管到 Gitee：`https://gitee.com/binsail/plico`。建仓时 API 默认给了私有库，检查更新需要匿名可读，已改为公开。
+- Rust 侧 `src-tauri/src/update.rs`：`ureq` 3.6 直连 `releases/latest`，失败回退 `raw/main/version.json`；`is_newer` 按数字段比较（`v` 前缀、`-beta` 后缀都能吃）。网络请求包在 `spawn_blocking` 里，不占 UI 线程。
+- `open_external_url` 只放行 `http(s)`，走 `open` 子进程，避免被拼成 `file://` 之类的路径打开本地东西。
+- 前端：首页底部一行「Plico x.y.z · 检查更新」，有新版才弹 `UpdateDialog`（说明文字可滚动，Escape 关闭，卡片宽度跟随窄窗收缩）；已是最新或失败都走提示条。
+- 踩过的坑：`UpdateDialog` 一开始挂在 `.window` 里，而首页形态下 `.window` 是 `v-else` 不渲染，于是「有新版」时只闪一条提示、卡片根本不出现。改挂到根级（和 `HomeView` 同级）才通。
+- 临时建了个 `v0.2.0` Release 验证卡片与「去下载」，验完删除，`releases/latest` 回到 `v0.1.0`。

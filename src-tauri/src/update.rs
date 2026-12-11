@@ -140,7 +140,7 @@ pub fn check(current: &str) -> Result<UpdateInfo, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer;
+    use super::{check, is_newer};
 
     #[test]
     fn compares_versions() {
@@ -150,5 +150,15 @@ mod tests {
         assert!(!is_newer("0.1.0", "0.1.0"));
         assert!(!is_newer("v0.1", "0.1.0"));
         assert!(!is_newer("0.0.9", "0.1.0"));
+    }
+
+    /// 需要联网，默认跳过：`cargo test -p plico -- --ignored`
+    #[test]
+    #[ignore]
+    fn reaches_gitee() {
+        let info = check("0.0.1").expect("应该能读到发布信息");
+        println!("{info:?}");
+        assert!(info.has_update);
+        assert!(!info.latest.starts_with('v'));
     }
 }

@@ -30,6 +30,16 @@ cargo run -p plico-cli -- l tests/fixtures/sample.zip
 
 - 已完成：魔数 + 复合格式探测、全格式读取、流式解压与进度/取消、挑条目解压、校验、7 种写入格式、zip AES-256 加密与密码弹窗、分页列表、排序筛选、目录树折叠、文本/图片（可缩放平移）/PDF 预览、Finder 风界面。
 - 未完成：rar 读取、`-mhe=on` 加密 7z 的读取、最近打开 / 压缩记录。见 `docs/dev-plan.md`。
+
+## 检查更新
+
+首页底部有版本号与「检查更新」。实现走两条源：先问 Gitee 的最新 Release（`releases/latest` 的 `tag_name` / `body` / `html_url`），拿不到再读仓库根目录的 `version.json`。两条都失败才报错。只有真的比当前版本新时才弹卡片，已是最新走提示条。
+
+发新版的顺序：
+
+1. 三处版本号一起改：`package.json`、根 `Cargo.toml` 的 `[workspace.package] version`、`src-tauri/tauri.conf.json`。
+2. 改仓库根 `version.json` 的 `version` / `notes` / `publishedAt`（回退源，Release 挂了也能提示）。
+3. 在 Gitee 发 Release，tag 用 `v<版本号>`（带不带 `v` 都认），正文写更新说明，它会显示在卡片里。
 ## CLI 用法（P2 起可用）
 
 ```bash

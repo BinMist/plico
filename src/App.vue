@@ -689,6 +689,15 @@ onUnmounted(() => {
 <template>
   <HomeView v-if="!store.path" ref="homeView" />
 
+  <!-- 检查更新的卡片是独立浮层，首页形态没有 .window，所以挂到根上 -->
+  <UpdateDialog
+    v-if="store.update"
+    :info="store.update"
+    :busy="false"
+    @download="store.openUpdatePage"
+    @close="store.update = null"
+  />
+
   <div v-else class="window">
     <header class="toolbar">
       <div class="title-block">
@@ -1069,12 +1078,5 @@ onUnmounted(() => {
       @close="store.needPassword = false"
     />
 
-    <UpdateDialog
-      v-if="store.update"
-      :info="store.update"
-      :busy="false"
-      @download="store.openUpdatePage"
-      @close="store.update = null"
-    />
   </div>
 </template>

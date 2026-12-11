@@ -66,7 +66,9 @@ const notes = () => props.info.notes.trim();
 }
 
 .panel {
-  width: 360px;
+  width: min(360px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow: auto;
   padding: 16px 20px 14px;
   border-radius: 12px;
   background: var(--bg-content);
@@ -94,7 +96,7 @@ const notes = () => props.info.notes.trim();
   overflow: auto;
   border-radius: 6px;
   background: rgba(0, 0, 0, 0.04);
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-family: inherit;
   font-size: 11px;
   line-height: 1.55;
   color: var(--text);
