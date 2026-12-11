@@ -15,6 +15,7 @@ import {
 } from "../api";
 import type { History } from "../api";
 import type { ArchiveInfo, Entry, SortField, UpdateInfo } from "../types";
+import { highlight, langOf } from "../highlight";
 
 interface JobState {
   id: string;
@@ -32,6 +33,8 @@ export interface PreviewState {
   entry: Entry;
   kind: PreviewKind;
   text?: string;
+  /** 已转义的高亮 HTML；为空时退回 `text` 原样显示 */
+  html?: string;
   url?: string;
   truncated: boolean;
   loading: boolean;
@@ -417,9 +420,11 @@ export const useArchiveStore = defineStore("archive", {
             this.preview = { ...state, kind: "unsupported", loading: false };
             return;
           }
+          const text = new TextDecoder("utf-8").decode(bytes);
           this.preview = {
             ...state,
-            text: new TextDecoder("utf-8").decode(bytes),
+            text,
+            html: highlight(text, langOf(entry.path)) ?? undefined,
             truncated: result.truncated,
             loading: false,
           };

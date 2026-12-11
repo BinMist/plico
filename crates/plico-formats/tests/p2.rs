@@ -786,3 +786,59 @@ fn seven_zip_header_encrypted() {
     let err = verify(&archive, Some("nope"), &mut |_| {}, &|| false).unwrap_err();
     assert!(matches!(err, PlicoError::BadPassword), "{err:?}");
 }
+
+/// RAR 读取没有生成器（7-Zip 不能写 RAR，unRAR 许可也不许我们写），
+/// 所以样本得外部提供：`PLICO_RAR=/path/to/a.rar cargo test -p plico-formats`。
+/// 没给就跳过，和 `PLICO_7ZZ` 那组保持同样的口径。
+#[test]
+fn reads_rar_when_sample_provided() {
+    let Ok(sample) = std::env::var("PLICO_RAR") else {
+        return;
+    };
+    let sample = PathBuf::from(sample);
+    let reader = open(&sample).expect("打开 rar");
+    assert_eq!(reader.info().format, "rar");
+    assert!(!reader.entries().is_empty());
+
+    // 找第一个有内容的文件读出来，和长度对得上就算通
+    let file = reader
+        .entries()
+        .iter()
+        .find(|e| !e.is_dir && e.size > 0)
+        .expect("至少有一个文件")
+        .clone();
+    let bytes = reader.read_entry(&file.path, None, None).expect("读取条目");
+    assert_eq!(bytes.len() as u64, file.size);
+
+    let dir = temp_dir("rar");
+    let dest = dir.join("out");
+    let options = ExtractOptions::new(&dest);
+    extract(&sample, &options, &mut |_| {}, &|| false).expect("解压 rar");
+    let landed = walk(&dest).into_iter().filter(|p| p.is_file()).count();
+    assert!(landed > 0, "解压后应有文件落盘");
+
+    verify(&sample, None, &mut |_| {}, &|| false).expect("校验 rar");
+    // 暂存目录不能留在输出目录里
+    assert!(
+        fs::read_dir(&dest)
+            .unwrap()
+            .flatten()
+            .all(|item| !item.file_name().to_string_lossy().starts_with(".plico-rar-")),
+        "不应残留暂存目录"
+    );
+}
+
+fn walk(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for item in fs::read_dir(&dir).unwrap().flatten() {
+            let path = item.path();
+            if path.is_dir() {
+                stack.push(path.clone());
+            }
+            out.push(path);
+        }
+    }
+    out
+}

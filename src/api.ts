@@ -234,6 +234,11 @@ export function checkUpdate(): Promise<UpdateInfo> {
   return invoke<UpdateInfo>("check_update");
 }
 
+/** 新开一个窗口；带 `path` 时新窗口直接打开它。 */
+export function newWindow(path?: string): Promise<void> {
+  return invoke<void>("new_window", { path: path ?? null });
+}
+
 /** 用系统默认浏览器打开 http(s) 链接。 */
 export function openExternalUrl(url: string): Promise<void> {
   return invoke<void>("open_external_url", { url });

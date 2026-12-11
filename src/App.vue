@@ -9,6 +9,7 @@ import { useArchiveStore } from "./stores/archive";
 import {
   archiveNeighbor,
   copyToClipboard,
+  newWindow,
   prepareDrag,
   openEntryExternally,
   pickArchive,
@@ -496,6 +497,14 @@ function onKeydown(event: KeyboardEvent) {
     void openArchive();
     return;
   }
+  if (meta && event.key.toLowerCase() === "n") {
+    // Finder 的习惯：⌘N 新窗口，⌘O 才是在当前窗口换归档
+    event.preventDefault();
+    void newWindow().catch((err) => {
+      store.notice = `打开新窗口失败：${err}`;
+    });
+    return;
+  }
   if (meta && event.key.toLowerCase() === "a") {
     event.preventDefault();
     store.selectAllLoaded();
@@ -620,6 +629,8 @@ watch(
 );
 
 onMounted(async () => {
+  // 新窗口里任何一步失败都会让后面的待开路径取不到，这里兜住并显示出来
+  try {
   window.addEventListener("keydown", onKeydown);
   window.addEventListener("click", closeContextMenu);
   window.addEventListener("blur", closeContextMenu);
@@ -652,6 +663,13 @@ onMounted(async () => {
   });
   // 由 Rust 侧在带路径启动时推过来（运行期唤起）
   unlistenOpen = await listen<string>("plico://open", (event) => {
+    // 当前窗口已经有归档：另开一个窗口去装，别把手上这份顶掉
+    if (store.path) {
+      void newWindow(event.payload).catch((err) => {
+        store.notice = `打开新窗口失败：${err}`;
+      });
+      return;
+    }
     void store.open(event.payload);
   });
   // Finder「服务」菜单在后台干的活，干完推一句结果过来
@@ -668,9 +686,9 @@ onMounted(async () => {
   const pending = await invoke<string | null>("take_pending_open");
   if (pending) await store.open(pending);
   await syncWindowSize(Boolean(store.path));
-
-
-
+  } catch (err) {
+    store.error = `初始化失败：${err instanceof Error ? err.message : String(err)}`;
+  }
 });
 
 onUnmounted(() => {
@@ -956,7 +974,7 @@ onUnmounted(() => {
             <div v-if="store.isEmpty" class="empty">
               <p class="empty-title">把压缩包拖进来</p>
               <p class="empty-hint">
-                或按 ⌘O 选择文件，支持 zip / 7z / tar / tar.gz / tar.bz2 / gz / xz / zst
+                或按 ⌘O 选择文件，支持 zip / 7z / rar / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / gz / bz2 / xz / zst
               </p>
               <button class="open-button" type="button" @click="openArchive">打开…</button>
             </div>
@@ -999,9 +1017,7 @@ onUnmounted(() => {
         <div class="preview-body">
           <p v-if="store.preview.loading" class="preview-hint">正在读取…</p>
           <p v-else-if="store.preview.error" class="preview-hint">{{ store.preview.error }}</p>
-          <pre v-else-if="store.preview.kind === 'text'" class="preview-text">{{
-            store.preview.text
-          }}</pre>
+          <pre v-else-if="store.preview.kind === 'text'" class="preview-text"><span v-if="store.preview.html" v-html="store.preview.html"></span><template v-else>{{ store.preview.text }}</template></pre>
           <div
             v-else-if="store.preview.kind === 'image'"
             class="preview-zoom"

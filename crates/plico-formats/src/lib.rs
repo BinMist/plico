@@ -1,6 +1,7 @@
 //! 各格式的具体实现。一个格式一个文件，加新格式时按同样结构扩展。
 
 mod create;
+mod rar_reader;
 mod sevenzip_cli;
 mod sevenz_reader;
 mod stream_reader;
@@ -8,6 +9,7 @@ mod tar_reader;
 mod zip_reader;
 
 pub use create::{create, resolve_output_path, CreateOptions, CreateReport, OutputFormat};
+pub use rar_reader::RarReader;
 pub use sevenzip_cli::find_7zz;
 pub use sevenz_reader::SevenZReader;
 pub use stream_reader::{Codec, StreamReader};
@@ -124,6 +126,7 @@ pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Box<dyn
     match detect_format(path) {
         Format::Zip => Ok(Box::new(ZipReader::open(path)?)),
         Format::SevenZip => Ok(Box::new(SevenZReader::open_with_password(path, password)?)),
+        Format::Rar => Ok(Box::new(RarReader::open_with_password(path, password)?)),
         Format::Tar => Ok(Box::new(TarReader::open(path, Layer::None)?)),
         Format::TarGz => Ok(Box::new(TarReader::open(path, Layer::Gzip)?)),
         Format::TarBz2 => Ok(Box::new(TarReader::open(path, Layer::Bzip2)?)),
@@ -150,6 +153,8 @@ pub fn extract(
     match detect_format(path) {
         Format::Zip => ZipReader::open(path)?.extract(options, on_progress, should_cancel),
         Format::SevenZip => SevenZReader::open_with_password(path, options.password.as_deref())?
+            .extract(options, on_progress, should_cancel),
+        Format::Rar => RarReader::open_with_password(path, options.password.as_deref())?
             .extract(options, on_progress, should_cancel),
         Format::Tar => TarReader::open(path, Layer::None)?.extract(options, on_progress, should_cancel),
         Format::TarGz => {
@@ -192,6 +197,7 @@ pub fn verify(
         Format::SevenZip => {
             SevenZReader::open_with_password(path, password)?.verify(password, should_cancel)
         }
+        Format::Rar => RarReader::open_with_password(path, password)?.verify(password, should_cancel),
         Format::Tar => TarReader::open(path, Layer::None)?.verify(on_progress, should_cancel),
         Format::TarGz => TarReader::open(path, Layer::Gzip)?.verify(on_progress, should_cancel),
         Format::TarBz2 => TarReader::open(path, Layer::Bzip2)?.verify(on_progress, should_cancel),

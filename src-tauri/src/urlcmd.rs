@@ -98,12 +98,23 @@ fn required(params: &HashMap<String, String>, key: &str) -> Result<PathBuf, Stri
     Ok(path)
 }
 
+/// 结果给哪个窗口看：优先当前聚焦的，其次主窗口。
+///
+/// 多窗口时不能 app.emit 广播——那样每个窗口都会弹一遍提示条。
+pub fn active_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    app.webview_windows()
+        .into_values()
+        .find(|window| window.is_focused().unwrap_or(false))
+        .or_else(|| app.get_webview_window("main"))
+}
+
 fn notify(app: &AppHandle, message: String, failed: bool) {
     // 窗口可能在最小化或已关，先把用户叫回来再看提示条
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
-    let _ = app.emit(EVENT, (message, failed));
+    let Some(window) = active_window(app) else {
+        return;
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    let _ = window.emit(EVENT, (message, failed));
 }

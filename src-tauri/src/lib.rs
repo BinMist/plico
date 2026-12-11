@@ -19,24 +19,39 @@ mod update;
 ///
 /// 用“前端来取”而不是“后端定时推”，是为了避开启动竞态：
 /// 推送早于监听注册就会丢事件，而取一次不存在这个问题。
+///
+/// 多窗口之后按窗口 label 分开存：新窗口带路径打开时，只能由它自己取走。
 #[derive(Default)]
-struct PendingOpen(Mutex<Option<String>>);
+struct PendingOpen(Mutex<HashMap<String, String>>);
 
 #[tauri::command]
-fn take_pending_open(state: State<'_, PendingOpen>) -> Option<String> {
-    state.0.lock().ok().and_then(|mut slot| slot.take())
+fn take_pending_open(
+    window: tauri::WebviewWindow,
+    state: State<'_, PendingOpen>,
+) -> Option<String> {
+    state
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.remove(window.label()))
 }
 
 /// 已打开的归档缓存。
 ///
 /// 列表要分页，每次翻页都把归档重读一遍太浪费；条目表在打开时就已经解析好了，
-/// 留在内存里按 offset/limit 切片即可。同一时刻只缓存一个归档——用户在窗口里
-/// 也只会看一个归档。
+/// 留在内存里按 offset/limit 切片即可。
+///
+/// 按窗口 label 分槽：多窗口时每个窗口看各自的归档，互不顶掉对方。
 #[derive(Default)]
 struct ArchiveCache {
-    current: Mutex<Option<Arc<CachedArchive>>>,
-    /// 当前筛选/排序下的行号序列，键是 query|sort|desc。翻页时不必重算。
-    view: Mutex<Option<(String, Vec<usize>)>>,
+    slots: Mutex<HashMap<String, WindowSlot>>,
+}
+
+#[derive(Default)]
+struct WindowSlot {
+    current: Option<Arc<CachedArchive>>,
+    /// 当前筛选/排序下的行号序列，键是 query|sort|desc|collapsed。翻页时不必重算。
+    view: Option<(String, Vec<usize>)>,
 }
 
 struct CachedArchive {
@@ -61,17 +76,22 @@ struct EntryPage {
 /// 取缓存里的归档；带密码时不允许命中锁定态，必须重新打开一次。
 fn cached_archive(
     cache: &ArchiveCache,
+    label: &str,
     path: &str,
     password: Option<&str>,
 ) -> Result<Arc<CachedArchive>, String> {
     let unlocked = password.map(|value| !value.is_empty()).unwrap_or(false);
-    if let Ok(guard) = cache.current.lock() {
-        if let Some(hit) = guard.as_ref() {
+    if let Ok(mut guard) = cache.slots.lock() {
+        let slot = guard.entry(label.to_string()).or_default();
+        if let Some(hit) = slot.current.as_ref() {
             if hit.path == path && hit.unlocked == unlocked {
                 return Ok(hit.clone());
             }
         }
+        // 换归档时行号序列一定失效，直接丢掉
+        slot.view = None;
     }
+
     let reader = plico_formats::open_with_password(Path::new(path), password)
         .map_err(|e| e.to_string())?;
     let fresh = Arc::new(CachedArchive {
@@ -81,14 +101,17 @@ fn cached_archive(
         locked: reader.info().header_encrypted && reader.entries().is_empty(),
         unlocked,
     });
-    if let Ok(mut guard) = cache.current.lock() {
-        *guard = Some(fresh.clone());
-    }
-    // 换归档时行号序列一定失效，直接丢掉
-    if let Ok(mut guard) = cache.view.lock() {
-        *guard = None;
+    if let Ok(mut guard) = cache.slots.lock() {
+        guard.entry(label.to_string()).or_default().current = Some(fresh.clone());
     }
     Ok(fresh)
+}
+
+/// 窗口关掉后把它的槽位清掉，免得缓存跟着窗口数一起长。
+fn drop_window_cache(cache: &ArchiveCache, label: &str) {
+    if let Ok(mut guard) = cache.slots.lock() {
+        guard.remove(label);
+    }
 }
 
 /// 按筛选 + 排序得到行号序列。
@@ -97,6 +120,7 @@ fn cached_archive(
 /// 前端只拿当前页，不需要把全量条目搬过去。
 fn view_indices(
     cache: &ArchiveCache,
+    label: &str,
     archive: &CachedArchive,
     query: &str,
     sort: Option<&str>,
@@ -113,8 +137,8 @@ fn view_indices(
         sort.unwrap_or("-"),
         folded.join(",")
     );
-    if let Ok(guard) = cache.view.lock() {
-        if let Some((cached_key, indices)) = guard.as_ref() {
+    if let Ok(guard) = cache.slots.lock() {
+        if let Some((cached_key, indices)) = guard.get(label).and_then(|slot| slot.view.as_ref()) {
             if cached_key == &key {
                 return indices.clone();
             }
@@ -152,8 +176,8 @@ fn view_indices(
         }
     }
 
-    if let Ok(mut guard) = cache.view.lock() {
-        *guard = Some((key, indices.clone()));
+    if let Ok(mut guard) = cache.slots.lock() {
+        guard.entry(label.to_string()).or_default().view = Some((key, indices.clone()));
     }
     indices
 }
@@ -214,11 +238,12 @@ struct JobFailed {
 #[tauri::command]
 fn archive_info(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     cache: State<'_, ArchiveCache>,
     path: String,
     password: Option<String>,
 ) -> Result<ArchiveInfo, String> {
-    let archive = cached_archive(&cache, &path, password.as_deref())?;
+    let archive = cached_archive(&cache, window.label(), &path, password.as_deref())?;
     let info = archive.info.clone();
     history::record_opened(&app, &path, info.entry_count, info.total_size);
     Ok(info)
@@ -239,6 +264,7 @@ fn history_clear(app: tauri::AppHandle, kind: String) {
 /// 十万条归档也不会一次性过 IPC：默认每页 500 条，不传 limit 时按整页返回。
 #[tauri::command]
 fn archive_list(
+    window: tauri::WebviewWindow,
     cache: State<'_, ArchiveCache>,
     path: String,
     offset: Option<usize>,
@@ -249,9 +275,10 @@ fn archive_list(
     collapsed: Option<Vec<String>>,
     password: Option<String>,
 ) -> Result<EntryPage, String> {
-    let archive = cached_archive(&cache, &path, password.as_deref())?;
+    let archive = cached_archive(&cache, window.label(), &path, password.as_deref())?;
     let indices = view_indices(
         &cache,
+        window.label(),
         &archive,
         query.as_deref().unwrap_or(""),
         sort.as_deref(),
@@ -332,6 +359,7 @@ struct Neighbor {
 /// 在当前视图里取相对 `entry` 上下挪 `delta` 行的条目，用于 ↑/↓ 逐行移动。
 #[tauri::command]
 fn archive_neighbor(
+    window: tauri::WebviewWindow,
     cache: State<'_, ArchiveCache>,
     path: String,
     entry: String,
@@ -342,9 +370,10 @@ fn archive_neighbor(
     collapsed: Option<Vec<String>>,
     password: Option<String>,
 ) -> Result<Option<Neighbor>, String> {
-    let archive = cached_archive(&cache, &path, password.as_deref())?;
+    let archive = cached_archive(&cache, window.label(), &path, password.as_deref())?;
     let indices = view_indices(
         &cache,
+        window.label(),
         &archive,
         query.as_deref().unwrap_or(""),
         sort.as_deref(),
@@ -548,6 +577,7 @@ fn open_entry_externally(
 #[tauri::command]
 fn create_archive(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     jobs: State<'_, Jobs>,
     sources: Vec<String>,
     dest: String,
@@ -590,6 +620,7 @@ fn create_archive(
         map.insert(job_id.clone(), token.clone());
     }
 
+    let window = window.clone();
     let registry = jobs.0.clone();
     let id = job_id.clone();
     std::thread::spawn(move || {
@@ -600,7 +631,7 @@ fn create_archive(
                 return;
             }
             last = Instant::now();
-            let _ = app.emit(
+            let _ = window.emit(
                 "job://progress",
                 JobProgress {
                     job_id: id.clone(),
@@ -646,7 +677,7 @@ fn create_archive(
                         report.bytes,
                     );
                 }
-                let _ = app.emit(
+                let _ = window.emit(
                     "job://done",
                     JobDone {
                         job_id: id.clone(),
@@ -666,7 +697,7 @@ fn create_archive(
                 );
             }
             Err(err) => {
-                let _ = app.emit(
+                let _ = window.emit(
                     "job://error",
                     JobFailed {
                         job_id: id.clone(),
@@ -687,7 +718,7 @@ fn create_archive(
 /// 启动解压任务，立刻返回 job_id；进度与结果通过事件回推。
 #[tauri::command]
 fn extract_archive(
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     jobs: State<'_, Jobs>,
     path: String,
     dest: String,
@@ -703,6 +734,7 @@ fn extract_archive(
         map.insert(job_id.clone(), token.clone());
     }
 
+    let window = window.clone();
     let registry = jobs.0.clone();
     let id = job_id.clone();
     std::thread::spawn(move || {
@@ -714,7 +746,7 @@ fn extract_archive(
                 return;
             }
             last = Instant::now();
-            let _ = app.emit(
+            let _ = window.emit(
                 "job://progress",
                 JobProgress {
                     job_id: id.clone(),
@@ -741,7 +773,7 @@ fn extract_archive(
 
         match result {
             Ok(report) => {
-                let _ = app.emit(
+                let _ = window.emit(
                     "job://done",
                     JobDone {
                         job_id: id.clone(),
@@ -757,7 +789,7 @@ fn extract_archive(
                 );
             }
             Err(err) => {
-                let _ = app.emit(
+                let _ = window.emit(
                     "job://error",
                     JobFailed {
                         job_id: id.clone(),
@@ -773,6 +805,42 @@ fn extract_archive(
     });
 
     Ok(job_id)
+}
+
+static WINDOW_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 新开一个浏览窗口（⌘N）。
+///
+/// 每个窗口各有自己的前端 store 与后端缓存槽，互不影响；带 `path` 时
+/// 路径按窗口 label 暂存，由新窗口自己去取，避免两个窗口抢同一个待开路径。
+#[tauri::command]
+fn new_window(
+    app: tauri::AppHandle,
+    state: State<'_, PendingOpen>,
+    path: Option<String>,
+) -> Result<(), String> {
+    let label = format!("win-{}", WINDOW_SEQ.fetch_add(1, Ordering::Relaxed));
+    if let Some(target) = path.as_deref() {
+        if let Ok(mut slot) = state.0.lock() {
+            slot.insert(label.clone(), target.to_string());
+        }
+    }
+    let builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        &label,
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("Plico")
+    .inner_size(340.0, 310.0)
+    .min_inner_size(340.0, 260.0)
+    .title_bar_style(tauri::TitleBarStyle::Overlay)
+    .hidden_title(true);
+    #[cfg(target_os = "macos")]
+    let builder = builder.traffic_light_position(tauri::LogicalPosition::new(20.0, 20.0));
+    builder
+        .build()
+        .map(|_| ())
+        .map_err(|error| format!("打开新窗口失败：{error}"))
 }
 
 #[tauri::command]
@@ -825,7 +893,7 @@ pub fn run() {
             if let Some(path) = std::env::args().skip(1).find(|arg| !arg.starts_with('-')) {
                 if let Some(state) = app.try_state::<PendingOpen>() {
                     if let Ok(mut slot) = state.0.lock() {
-                        *slot = Some(path);
+                        slot.insert("main".to_string(), path);
                     }
                 }
             }
@@ -847,6 +915,7 @@ pub fn run() {
             cancel_job,
             history_list,
             history_clear,
+            new_window,
             check_update,
             open_external_url
         ])
@@ -855,10 +924,43 @@ pub fn run() {
 
     // Finder 扩展走 `plico://` 唤起主程序做事，这里接住
     app.run(|handle, event| {
+        if let tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Destroyed,
+            ..
+        } = &event
+        {
+            if let Some(cache) = handle.try_state::<ArchiveCache>() {
+                drop_window_cache(&cache, label);
+            }
+            if let Some(state) = handle.try_state::<PendingOpen>() {
+                if let Ok(mut slot) = state.0.lock() {
+                    slot.remove(label);
+                }
+            }
+        }
         if let tauri::RunEvent::Opened { urls } = event {
             for url in urls {
-                if url.scheme() == "plico" {
-                    urlcmd::handle(handle, &url);
+                match url.scheme() {
+                    "plico" => urlcmd::handle(handle, &url),
+                    // Finder 里「用 Plico 打开」、拖到 Dock 图标，走的都是 file:// 的 open 事件
+                    "file" => {
+                        let Ok(path) = url.to_file_path() else { continue };
+                        let path = path.to_string_lossy().to_string();
+                        match urlcmd::active_window(handle) {
+                            Some(window) => {
+                                let _ = window.emit("plico://open", path);
+                            }
+                            None => {
+                                if let Some(state) = handle.try_state::<PendingOpen>() {
+                                    if let Ok(mut slot) = state.0.lock() {
+                                        slot.insert("main".to_string(), path);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -895,11 +997,11 @@ mod tests {
         let big = archive("/tmp/big.zip", 8);
         let small = archive("/tmp/small.zip", 5);
 
-        let first = view_indices(&cache, &big, "", None, false, &[]);
+        let first = view_indices(&cache, "main", &big, "", None, false, &[]);
         assert_eq!(first.len(), 8);
 
         // 同一个 query/sort/desc，换了包就必须重新算
-        let second = view_indices(&cache, &small, "", None, false, &[]);
+        let second = view_indices(&cache, "main", &small, "", None, false, &[]);
         assert_eq!(second.len(), 5);
         assert!(second.iter().all(|&i| i < small.entries.len()));
     }
@@ -932,10 +1034,37 @@ mod tests {
     }
 
     fn order(cache: &ArchiveCache, archive: &CachedArchive, query: &str, sort: Option<&str>, desc: bool) -> Vec<String> {
-        view_indices(cache, archive, query, sort, desc, &[])
+        order_in(cache, "main", archive, query, sort, desc)
+    }
+
+    fn order_in(
+        cache: &ArchiveCache,
+        label: &str,
+        archive: &CachedArchive,
+        query: &str,
+        sort: Option<&str>,
+        desc: bool,
+    ) -> Vec<String> {
+        view_indices(cache, label, archive, query, sort, desc, &[])
             .iter()
             .map(|&i| archive.entries[i].path.clone())
             .collect()
+    }
+
+    /// 多窗口的核心约束：两个窗口看不同归档，行号缓存不能互相污染。
+    #[test]
+    fn view_cache_is_per_window() {
+        let cache = ArchiveCache::default();
+        let big = archive_with(&[("a", 1, 1), ("b", 2, 2), ("c", 3, 3)]);
+        let small = archive_with(&[("x", 1, 1)]);
+
+        assert_eq!(order_in(&cache, "main", &big, "", None, false).len(), 3);
+        assert_eq!(order_in(&cache, "win-1", &small, "", None, false).len(), 1);
+        // 回到 main，仍是它自己那份
+        assert_eq!(order_in(&cache, "main", &big, "", None, false).len(), 3);
+
+        drop_window_cache(&cache, "win-1");
+        assert_eq!(order_in(&cache, "main", &big, "", None, false).len(), 3);
     }
 
     #[test]

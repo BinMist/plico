@@ -15,6 +15,11 @@
   --accent-soft: color-mix(in srgb, AccentColor, transparent 82%);
   --accent-soft-inactive: color-mix(in srgb, AccentColor, transparent 92%);
   --scroll-thumb: rgba(0, 0, 0, 0.24);
+
+  /* 预览高亮：三档就够用，多了反而花 */
+  --tok-strong: #a626a4;
+  --tok-string: #0a7d4f;
+  --tok-soft: #8e8e93;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -28,6 +33,10 @@
     --accent-soft: color-mix(in srgb, AccentColor, transparent 78%);
     --accent-soft-inactive: color-mix(in srgb, AccentColor, transparent 90%);
     --scroll-thumb: rgba(255, 255, 255, 0.28);
+
+    --tok-strong: #c678dd;
+    --tok-string: #98c379;
+    --tok-soft: #7d7d82;
   }
 }
 
@@ -530,6 +539,29 @@ body {
   word-break: break-word;
   user-select: text;
   color: var(--text);
+}
+
+.tok-k,
+.tok-t {
+  color: var(--tok-strong);
+}
+
+.tok-s {
+  color: var(--tok-string);
+}
+
+.tok-c {
+  color: var(--tok-soft);
+  font-style: italic;
+}
+
+.tok-n {
+  color: var(--tok-strong);
+  opacity: 0.85;
+}
+
+.tok-b {
+  font-weight: 600;
 }
 
 .preview-image {

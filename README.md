@@ -28,8 +28,8 @@ cargo run -p plico-cli -- l tests/fixtures/sample.zip
 
 ## 已完成 / 未完成
 
-- 已完成：魔数 + 复合格式探测、全格式读取、流式解压与进度/取消、挑条目解压、校验、7 种写入格式、zip AES-256 加密与密码弹窗、分页列表、排序筛选、目录树折叠、文本/图片（可缩放平移）/PDF 预览、Finder 风界面。
-- 未完成：rar 读取、最近打开 / 压缩记录的整理。见 `docs/dev-plan.md`。
+- 已完成：魔数 + 复合格式探测、全格式读取（含 RAR / RAR5）、流式解压与进度/取消、挑条目解压、校验、7 种写入格式、zip AES-256 与 7z 加密、加密头 7z 读取、分页列表、排序筛选、目录树折叠、文本（带轻量语法高亮）/图片（可缩放平移）/PDF 预览、多窗口、Finder 风界面。
+- 未完成：i18n（目前只有中文）、偏好设置面板、`tauri-plugin-updater`、dmg + 官网下载页。见 `docs/dev-plan.md`。
 
 ## 检查更新
 
@@ -42,9 +42,9 @@ cargo run -p plico-cli -- l tests/fixtures/sample.zip
 3. 在 Gitee 发 Release，tag 用 `v<版本号>`（带不带 `v` 都认），正文写更新说明，它会显示在卡片里。
 ## 第三方组件
 
-**7-Zip 23.01（`7zz`，universal 二进制，5.4MB）** — 只用于 7z 的加密写入，其余格式全走 Rust 实现。许可为 LGPL-2.1（大部分代码）+ 带 unRAR 限制的 LGPL（少量代码）+ BSD 3-clause，官方许可文本随包放在 `Contents/Resources/binaries/7zz-License.txt`，LGPL-2.1 全文放在同目录 `LGPL-2.1.txt`。源码可从 <https://www.7-zip.org/a/7z2301-src.7z> 取得；需要替换 7-Zip 版本时，换 `src-tauri/binaries/` 下的 `7zz` 与两份许可文本即可，`scripts/build-finder-sync.sh` 会重签内层二进制。
+**7-Zip 23.01（`7zz`，universal 二进制，5.4MB）** — 用于 7z 的加密写入与 RAR / RAR5 的读取，其余格式全走 Rust 实现。许可为 LGPL-2.1（大部分代码）+ 带 unRAR 限制的 LGPL（少量代码）+ BSD 3-clause，官方许可文本随包放在 `Contents/Resources/binaries/7zz-License.txt`，LGPL-2.1 全文放在同目录 `LGPL-2.1.txt`。源码可从 <https://www.7-zip.org/a/7z2301-src.7z> 取得；需要替换 7-Zip 版本时，换 `src-tauri/binaries/` 下的 `7zz` 与两份许可文本即可，`scripts/build-finder-sync.sh` 会重签内层二进制。
 
-两条限制需要一直遵守：unRAR 源码不能用来重建 RAR 压缩算法（所以 Plico 不提供 RAR 写入，RAR 读取也还没接）；改动了 7-Zip 的话不能以 7-Zip 之名继续分发。Plico 只用子进程调用 `7zz`，没有链接它的代码，主体仍是 MIT/Apache 双许可。
+两条限制需要一直遵守：unRAR 源码不能用来重建 RAR 压缩算法（所以 Plico 只读 RAR，不提供 RAR 写入）；改动了 7-Zip 的话不能以 7-Zip 之名继续分发。Plico 只用子进程调用 `7zz`，没有链接它的代码，主体仍是 MIT/Apache 双许可。
 
 体积上，`7zz` 占 app 体积的三分之一（成品约 16MB）。
 
@@ -82,7 +82,7 @@ plic x a.zip --entry docs/a.txt -C out   # 只解压指定条目
 
 没打开归档时是 Keka 那种窄窗（340×310）：顶栏右上选格式，中间虚线拖放区，下面四个勾选项（排除 Mac 资源文件 / 验证压缩完整性 / 压缩完成后删除源文件 / 分别压缩每个文件）。把文件拖上去或点拖放区选文件就**直接压到桌面**，没有额外的确认步骤。
 
-打开归档后窗口才撑成 1000×680 的浏览形态，左边栏、列表、预览都在。目录行左侧的三角可以收起整棵子树，列头右上有「全部收起 / 全部展开」，键盘 `↑` `↓` 逐行移动（`⌘↑` `⌘↓` 跳首尾）、`←` `→` 收起、展开或退回父目录；右侧预览里图片支持滚轮缩放、放大后拖动、双击切 1x/2x，PDF 点「用预览打开」交给系统 PDFKit 翻页。侧栏的「最近打开」「压缩记录」各记 30 条（存在本机 app data 的 `history.json`），点一条直接重开。
+打开归档后窗口才撑成 1000×680 的浏览形态，左边栏、列表、预览都在。目录行左侧的三角可以收起整棵子树，列头右上有「全部收起 / 全部展开」，键盘 `↑` `↓` 逐行移动（`⌘↑` `⌘↓` 跳首尾）、`←` `→` 收起、展开或退回父目录；右侧预览里图片支持滚轮缩放、放大后拖动、双击切 1x/2x，PDF 点「用预览打开」交给系统 PDFKit 翻页；文本按扩展名做轻量语法高亮（超过 20 万字符自动退回纯文本）。`⌘N` 新开窗口，每个窗口各看各的归档。侧栏的「最近打开」「压缩记录」各记 30 条（存在本机 app data 的 `history.json`），点一条直接重开。
 
 ![主窗口](docs/p4a-window-home.png)
 

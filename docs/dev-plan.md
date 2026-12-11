@@ -441,3 +441,19 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
 - Tauri 侧缓存按「锁定态 / 解锁态」分开存：同一个包重新打开时不会命中上次解锁的条目、却拿不到密码。
 - 前端：`archive_info` / `archive_list` / `archive_neighbor` 都带 `password`；`setPassword` 时若 `headerEncrypted` 且条目为 0，触发 `unlockHeader()` 重读 info 与第一页；加密头未解锁时不去取页，避免闪「没有匹配的条目」。
 - 测试：`seven_zip_header_encrypted`（用 7zz 现造 `-mhe=on` 包）覆盖锁定态、解锁、错密码、解压落盘、校验五条路径；没有 7zz 时跳过。
+
+**P5 补・技术债三件（2026-12-11）**
+
+- **RAR 读取**：Rust 侧的 rar 解析库基本都是 unrar 的 C++ 绑定，构建要编 C++；而 `7zz` 已经随包（7z 加密写入在用），官方实现更可靠，所以走子进程。
+  - 列目录用 `7zz l -slt` 的技术格式，解析 `Path / Folder / Size / Packed Size / Modified / Attributes / Encrypted` 六七个字段；`Folder = +` 或 `Attributes` 以 `D` 开头都算目录。
+  - 加密头（`-hp`）不给密码时 `7zz` 直接打不开，按 7z 那条老路交「锁定态」读取器（条目空、`headerEncrypted`），界面照常弹密码框；带了密码还打不开判 `BadPassword`，不能报成损坏。
+  - 解压不能逐条起进程：RAR 常是 solid 的，每条都从头解一遍会把 10 个文件解成 10 倍时间。改成先 `7zz x -o<暂存>` 一次解到目标目录下的 `.plico-rar-*`，再走 `resolve_target` + `write_entry_stream` 搬进目标目录——路径净化、冲突三档、取消、临时文件 rename 全都复用既有逻辑，不另写一套。暂存目录无论成败都删。
+  - 预览走 `7zz x -so <archive> <path>`，读到上限就关管道并 `kill`，避免为预览一条就把整包解完（solid 包里这条退不掉，但至少不落盘）。
+  - 校验用 `7zz t`。
+  - 测试：`parse_listing` 一组单测覆盖列表解析、密码文案识别、进度百分比、mtime 换算；集成测试 `reads_rar_when_sample_provided` 需要 `PLICO_RAR=/path/to.rar`，没给就跳过（7-Zip 不能写 RAR，样本造不出来）。
+- **预览语法高亮**：`src/highlight.ts` 自己写，不引第三方库——归档内容不可信，少一个依赖少一份风险。每种语言拼一个带命名分组的正则，单遍扫过，命中之外全部转义，所以文件里写 `<script>` 也只会当字符显示。支持 js/ts/json/css/html/rust/python/shell/sql/markdown/yaml 十类，其余扩展名照旧纯文本；超过 20 万字符跳过（正则在几十万字符上跑会卡预览）。
+- **多窗口**：`⌘N` 走 `new_window` 命令建新 webview 窗口，窗口形态与主窗口一致（340×310、Overlay 标题栏、红绿灯位置）。
+  - 后端 `ArchiveCache` 从「单个当前归档」改成按窗口 label 分槽，两个窗口各看各的包，谁也不会把对方的行号缓存顶掉；窗口 `Destroyed` 时清掉对应槽位与待开路径。
+  - `PendingOpen` 也按 label 存，新窗口带路径打开时只有它自己能取走。
+  - `job://` 事件从 `app.emit`（广播）改成 `window.emit`：否则一个窗口压缩，两个窗口一起弹进度。Finder 那边（`urlcmd`）改为投给当前聚焦窗口，找不到再回落到 `main`。
+  - 回归测试 `view_cache_is_per_window`：main 与 win-1 各算各的，中间来回切不串。

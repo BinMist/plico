@@ -89,13 +89,22 @@ fn traversal_fixture_is_rejected_by_sanitizer() {
 }
 
 #[test]
-fn unsupported_format_says_so() {
-    // 7z 已在 P2 接入；rar 的解码需要单独处理许可，仍是 Unsupported。
-    let tmp = std::env::temp_dir().join("plico-unsupported.rar");
+fn corrupt_rar_reports_error_not_success() {
+    // RAR 现在能读了（走随包的 7zz），但只有魔数、内容是垃圾时必须报错，
+    // 不能假装打开成功再给一张空条目表。
+    let tmp = std::env::temp_dir().join("plico-corrupt.rar");
     std::fs::write(&tmp, b"Rar!\x1a\x07\x00rest").unwrap();
     let err = plico_formats::open(&tmp)
         .err()
-        .expect("rar 应返回 Unsupported");
-    assert!(matches!(err, plico_core::PlicoError::Unsupported(_)));
+        .expect("损坏的 rar 应当报错");
+    assert!(
+        matches!(
+            err,
+            plico_core::PlicoError::Corrupt(_)
+                | plico_core::PlicoError::Other(_)
+                | plico_core::PlicoError::Unsupported(_)
+        ),
+        "意外的错误类型：{err:?}"
+    );
     let _ = std::fs::remove_file(&tmp);
 }
