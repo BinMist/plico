@@ -4,15 +4,18 @@
  * 顶栏右侧选格式，中间一块虚线拖放区，下面是四个勾选项。
  * 拖进来就压——Keka 没有「开始」按钮，这里也不加。
  */
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
 import { homeDir, join } from "@tauri-apps/api/path";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useArchiveStore } from "../stores/archive";
+import { usePrefsStore } from "../stores/prefs";
 import { FORMATS, stemOf } from "../formats";
 import type { CreateFormatValue } from "../formats";
+import { t } from "../i18n";
 
 const store = useArchiveStore();
+const prefs = usePrefsStore();
 
 /** 版本号由 Tauri 从 tauri.conf.json 读，和 Release 里的 tag 对得上 */
 const version = ref("");
@@ -20,14 +23,16 @@ void getVersion().then((value) => {
   version.value = value;
 });
 
-const format = ref<CreateFormatValue>("zip");
+// 初始值来自设置面板；用户在首页改过就只影响本次
+const format = ref<CreateFormatValue>(prefs.defaultFormat as CreateFormatValue);
+const formatTouched = ref(false);
 const menuOpen = ref(false);
 const formatButton = ref<HTMLButtonElement | null>(null);
 const menuStyle = ref<Record<string, string>>({});
 const dragging = ref(false);
 
-const excludeMac = ref(true);
-const verify = ref(false);
+const excludeMac = ref(prefs.excludeMac);
+const verify = ref(prefs.verify);
 const deleteSource = ref(false);
 const each = ref(false);
 
@@ -49,6 +54,7 @@ function toggleMenu() {
 }
 
 function pickFormat(value: CreateFormatValue) {
+  formatTouched.value = true;
   format.value = value;
   menuOpen.value = false;
 }
@@ -78,7 +84,7 @@ async function chooseFiles() {
   const picked = await openDialog({
     directory: false,
     multiple: true,
-    title: `要压缩成 ${meta.value.ext.toUpperCase()} 的文件`,
+    title: t("home.pickFiles", { format: meta.value.ext.toUpperCase() }),
   });
   const list = Array.isArray(picked) ? picked : picked ? [picked] : [];
   if (list.length === 0) return;
@@ -94,7 +100,32 @@ function setDragging(value: boolean) {
   dragging.value = value;
 }
 
-onMounted(() => window.addEventListener("mousedown", closeMenu));
+// 偏好是异步读回来的（App 挂载时才 load），到了再对齐默认值；
+// 用户已经手动选过就不动他的选择
+watch(
+  () => prefs.defaultFormat,
+  (value) => {
+    if (!formatTouched.value) format.value = value as CreateFormatValue;
+  },
+);
+watch(
+  () => prefs.excludeMac,
+  (value) => {
+    excludeMac.value = value;
+  },
+);
+watch(
+  () => prefs.verify,
+  (value) => {
+    verify.value = value;
+  },
+);
+
+onMounted(() => {
+  window.addEventListener("mousedown", closeMenu);
+  // 启动时自动查一次：只在真有新版时弹卡片，安静失败或「已是最新」都不打扰
+  if (prefs.autoCheckUpdate) void store.checkUpdate();
+});
 onUnmounted(() => window.removeEventListener("mousedown", closeMenu));
 
 defineExpose({ accept, setDragging });
@@ -157,23 +188,23 @@ defineExpose({ accept, setDragging });
       <ul class="home-options">
         <li class="option-row">
           <input id="home-exclude-mac" v-model="excludeMac" type="checkbox" class="option-box" />
-          <label for="home-exclude-mac">排除 Mac 资源文件</label>
+          <label for="home-exclude-mac">{{ t("home.excludeMac") }}</label>
         </li>
         <li class="option-row">
           <input id="home-verify" v-model="verify" type="checkbox" class="option-box" />
-          <label for="home-verify">验证压缩完整性</label>
+          <label for="home-verify">{{ t("home.verify") }}</label>
         </li>
         <li class="option-row">
           <input id="home-delete" v-model="deleteSource" type="checkbox" class="option-box" />
-          <label for="home-delete">压缩完成后删除源文件</label>
+          <label for="home-delete">{{ t("home.deleteAfter") }}</label>
         </li>
         <li class="option-row">
           <input id="home-each" v-model="each" type="checkbox" class="option-box" />
-          <label for="home-each">分别压缩每个文件</label>
+          <label for="home-each">{{ t("home.each") }}</label>
         </li>
       </ul>
 
-      <p v-if="deleteSource" class="home-warn">原文件会被删除，且无法撤销</p>
+      <p v-if="deleteSource" class="home-warn">{{ t("home.deleteWarn") }}</p>
     </div>
 
     <footer class="home-foot">
@@ -184,7 +215,7 @@ defineExpose({ accept, setDragging });
         :disabled="store.updateChecking"
         @click="store.checkUpdate()"
       >
-        {{ store.updateChecking ? "检查中…" : "检查更新" }}
+        {{ store.updateChecking ? t("home.checking") : t("home.checkUpdate") }}
       </button>
     </footer>
 

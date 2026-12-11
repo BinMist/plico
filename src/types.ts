@@ -1,3 +1,5 @@
+import { t } from "./i18n";
+
 /** 与 Rust `plico_core::Entry` 一一对应（serde camelCase）。 */
 export interface Entry {
   path: string;
@@ -77,19 +79,21 @@ export function basename(path: string): string {
   const idx = path.lastIndexOf("/");
   return idx >= 0 ? path.slice(idx + 1) : path;
 }
-/** 列表里的相对时间：刚刚 / N 分钟前 / N 小时前 / M月D日 */
+/** 列表里的相对时间：刚刚 / N 分钟前 / N 小时前 / M月D日（英文走 i18n） */
 export function relativeTime(seconds: number): string {
   if (!seconds) return "";
   const diff = Math.floor(Date.now() / 1000) - seconds;
-  if (diff < 60) return "刚刚";
-  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  if (diff < 60) return t("time.justNow");
+  if (diff < 3600) return t("time.minutes", { n: Math.floor(diff / 60) });
+  if (diff < 86400) return t("time.hours", { n: Math.floor(diff / 3600) });
   const date = new Date(seconds * 1000);
   const now = new Date();
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
   if (date.getFullYear() === now.getFullYear()) {
-    return `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+    return t("time.monthDay", { month, day });
   }
-  return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+  return t("time.fullDate", { year: date.getFullYear(), month, day });
 }
 
 /** 检查更新的结果，字段与 Rust 侧 UpdateInfo 对齐。 */

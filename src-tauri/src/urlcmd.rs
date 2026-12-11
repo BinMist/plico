@@ -21,10 +21,16 @@ pub fn handle(app: &AppHandle, url: &url::Url) {
     let app = app.clone();
 
     std::thread::spawn(move || {
+        let lang = crate::prefs::locale(&app);
+        let zh = lang == "zh";
         let result = match action.as_str() {
-            "extract" => extract(&params),
-            "compress" => compress(&params),
-            _ => Err(format!("不认识的动作：{action}")),
+            "extract" => extract(&params, zh),
+            "compress" => compress(&params, zh),
+            _ => Err(if zh {
+                format!("不认识的动作：{action}")
+            } else {
+                format!("Unknown action: {action}")
+            }),
         };
 
         match result {
@@ -34,14 +40,20 @@ pub fn handle(app: &AppHandle, url: &url::Url) {
     });
 }
 
-fn extract(params: &HashMap<String, String>) -> Result<String, String> {
+fn extract(params: &HashMap<String, String>, zh: bool) -> Result<String, String> {
     let src = required(params, "src")?;
     let dest = params
         .get("dest")
         .map(PathBuf::from)
         .unwrap_or_else(|| src.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")));
 
-    std::fs::create_dir_all(&dest).map_err(|err| format!("建不了输出目录：{err}"))?;
+    std::fs::create_dir_all(&dest).map_err(|err| {
+        if zh {
+            format!("建不了输出目录：{err}")
+        } else {
+            format!("Cannot create output folder: {err}")
+        }
+    })?;
 
     let options = ExtractOptions {
         dest: dest.clone(),
@@ -51,11 +63,21 @@ fn extract(params: &HashMap<String, String>) -> Result<String, String> {
         only: None,
     };
     let report = plico_formats::extract(&src, &options, &mut |_| {}, &|| false)
-        .map_err(|err| format!("解压失败：{err}"))?;
-    Ok(format!("已解压 {} 个文件到 {}", report.files, dest.display()))
+        .map_err(|err| {
+            if zh {
+                format!("解压失败：{err}")
+            } else {
+                format!("Extraction failed: {err}")
+            }
+        })?;
+    Ok(if zh {
+        format!("已解压 {} 个文件到 {}", report.files, dest.display())
+    } else {
+        format!("Extracted {} file(s) to {}", report.files, dest.display())
+    })
 }
 
-fn compress(params: &HashMap<String, String>) -> Result<String, String> {
+fn compress(params: &HashMap<String, String>, zh: bool) -> Result<String, String> {
     let src = required(params, "src")?;
     let out = match params.get("out") {
         Some(path) => PathBuf::from(path),
@@ -63,7 +85,7 @@ fn compress(params: &HashMap<String, String>) -> Result<String, String> {
             let name = src
                 .file_name()
                 .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_else(|| "归档".into());
+                .unwrap_or_else(|| if zh { "归档".into() } else { "Archive".into() });
             src.parent()
                 .unwrap_or_else(|| Path::new("."))
                 .join(format!("{name}.zip"))
@@ -82,8 +104,18 @@ fn compress(params: &HashMap<String, String>) -> Result<String, String> {
         verify: true,
     };
     create(&out, &[src.clone()], &options, &mut |_| {}, &|| false)
-        .map_err(|err| format!("压缩失败：{err}"))?;
-    Ok(format!("已创建 {}", out.display()))
+        .map_err(|err| {
+            if zh {
+                format!("压缩失败：{err}")
+            } else {
+                format!("Compression failed: {err}")
+            }
+        })?;
+    Ok(if zh {
+        format!("已创建 {}", out.display())
+    } else {
+        format!("Created {}", out.display())
+    })
 }
 
 fn required(params: &HashMap<String, String>, key: &str) -> Result<PathBuf, String> {

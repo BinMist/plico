@@ -145,7 +145,8 @@ fn dispatch(action: &'static str, pboard: *mut c_void) {
     }
     let app = APP.get().cloned();
     std::thread::spawn(move || {
-        let result = run(action, &paths);
+        let lang = APP.get().map(|app| crate::prefs::locale(app)).unwrap_or_else(|| "zh".to_string());
+        let result = run(action, &paths, &lang);
         if let Some(app) = app {
             let _ = app.emit("service://result", result);
             // 干完活闪一下 Dock，别抢焦点（用户明确要求后台跑）
@@ -191,7 +192,7 @@ unsafe fn pasteboard_paths(pboard: *mut c_void) -> Vec<PathBuf> {
 }
 
 /// 干活的部分。抽成纯函数，方便测试里直接调。
-pub fn run(action: &str, paths: &[PathBuf]) -> ServiceResult {
+pub fn run(action: &str, paths: &[PathBuf], lang: &str) -> ServiceResult {
     let mut ok = 0usize;
     let mut failed: Vec<String> = Vec::new();
     let mut targets: Vec<PathBuf> = Vec::new();
@@ -203,11 +204,16 @@ pub fn run(action: &str, paths: &[PathBuf]) -> ServiceResult {
         };
         match outcome {
             Ok(()) => ok += 1,
-            Err(reason) => failed.push(format!("{}：{}", label(path), reason)),
+            Err(reason) => failed.push(format!(
+                "{}{}{}",
+                label(path),
+                if lang == "zh" { "：" } else { ": " },
+                reason
+            )),
         }
     }
 
-    let message = summarize(action, ok, &failed);
+    let message = summarize(action, ok, &failed, lang);
     ServiceResult {
         action: action.to_string(),
         ok,
@@ -216,18 +222,25 @@ pub fn run(action: &str, paths: &[PathBuf]) -> ServiceResult {
     }
 }
 
-fn summarize(action: &str, ok: usize, failed: &[String]) -> String {
-    let mut text = match (action, ok) {
-        (ACTION_CREATE, 0) => "压缩失败".to_string(),
-        (ACTION_CREATE, n) => format!("已压缩 {n} 项为 zip"),
-        (_, 0) => "解压失败".to_string(),
-        (_, n) => format!("已解压 {n} 个归档"),
+fn summarize(action: &str, ok: usize, failed: &[String], lang: &str) -> String {
+    let zh = lang == "zh";
+    let mut text = match (action, ok, zh) {
+        (ACTION_CREATE, 0, true) => "压缩失败".to_string(),
+        (ACTION_CREATE, 0, false) => "Compression failed".to_string(),
+        (ACTION_CREATE, n, true) => format!("已压缩 {n} 项为 zip"),
+        (ACTION_CREATE, n, false) => format!("Compressed {n} item(s) to zip"),
+        (_, 0, true) => "解压失败".to_string(),
+        (_, 0, false) => "Extraction failed".to_string(),
+        (_, n, true) => format!("已解压 {n} 个归档"),
+        (_, n, false) => format!("Extracted {n} archive(s)"),
     };
     if let Some(first) = failed.first() {
         if failed.len() == 1 {
-            text.push_str(&format!("；{first}"));
-        } else {
+            text.push_str(&format!("{}{first}", if zh { "；" } else { "; " }));
+        } else if zh {
             text.push_str(&format!("；{} 项失败（{first} 等）", failed.len()));
+        } else {
+            text.push_str(&format!("; {} failed ({first} etc.)", failed.len()));
         }
     }
     text
@@ -337,13 +350,13 @@ mod tests {
         )
         .unwrap();
 
-        let first = run(ACTION_EXTRACT, &[archive.clone()]);
+        let first = run(ACTION_EXTRACT, &[archive.clone()], "zh");
         assert_eq!(first.ok, 1, "{}", first.message);
         assert_eq!(std::fs::read(dir.join("box/note.txt")).unwrap(), b"hello service");
 
         // 再来一次：同名目录要加序号，不能覆盖已有内容
         std::fs::write(dir.join("box/note.txt"), b"keep me").unwrap();
-        let second = run(ACTION_EXTRACT, &[archive]);
+        let second = run(ACTION_EXTRACT, &[archive], "zh");
         assert_eq!(second.ok, 1);
         assert_eq!(std::fs::read(dir.join("box/note.txt")).unwrap(), b"keep me");
         assert!(dir.join("box (1)/note.txt").exists());
@@ -358,12 +371,12 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("a.txt"), b"aaa").unwrap();
 
-        let result = run(ACTION_CREATE, &[folder]);
+        let result = run(ACTION_CREATE, &[folder], "zh");
         assert_eq!(result.ok, 1, "{}", result.message);
         assert!(dir.join("docs.zip").exists());
 
         // 第二次压缩同一目录：加序号，不动原来那个
-        let again = run(ACTION_CREATE, &[dir.join("docs")]);
+        let again = run(ACTION_CREATE, &[dir.join("docs")], "zh");
         assert_eq!(again.ok, 1);
         assert!(dir.join("docs (1).zip").exists());
 
@@ -376,7 +389,7 @@ mod tests {
         let plain = dir.join("readme.md");
         std::fs::write(&plain, b"# hi").unwrap();
 
-        let result = run(ACTION_EXTRACT, &[plain]);
+        let result = run(ACTION_EXTRACT, &[plain], "zh");
         assert_eq!(result.ok, 0);
         assert_eq!(result.failed.len(), 1);
         assert!(result.message.contains("readme.md"));

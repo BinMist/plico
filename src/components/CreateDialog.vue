@@ -6,35 +6,39 @@ import type { CreateFormatValue as Format } from "../formats";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { pickFiles, pickSavePath, resolveArchivePath } from "../api";
 import { useArchiveStore } from "../stores/archive";
+import { usePrefsStore } from "../stores/prefs";
+import { t } from "../i18n";
 import { basename } from "../types";
 
 const emit = defineEmits<{ (e: "close"): void }>();
 
 const store = useArchiveStore();
+const prefs = usePrefsStore();
 
 
 const sources = ref<string[]>([]);
 const dest = ref("");
-const format = ref<Format>("zip");
+const format = ref<Format>(prefs.defaultFormat as Format);
 const level = ref(6);
 const password = ref("");
 const repeat = ref("");
 /** 分卷大小（MB），空字符串表示不分割 */
 const splitMb = ref("");
 /** Keka 卡片外的三个勾选项 */
-const excludeMac = ref(true);
+const excludeMac = ref(prefs.excludeMac);
 const deleteSource = ref(false);
 const eachItem = ref(false);
 /** 用户手改过目标路径后，不再跟着源/格式自动重算 */
 const destTouched = ref(false);
 
 /** Keka 的四档：存储 / 快速 / 标准 / 慢速（越慢压得越小） */
+// 文案在渲染时取 t()，切语言不用重建数组
 const LEVELS = [
-  { value: 0, label: "存储" },
-  { value: 1, label: "快速" },
-  { value: 6, label: "标准" },
-  { value: 9, label: "慢速" },
-];
+  { value: 0, key: "create.level.store" },
+  { value: 1, key: "create.level.fast" },
+  { value: 6, key: "create.level.normal" },
+  { value: 9, key: "create.level.slow" },
+] as const;
 
 const levelIndex = computed({
   get: () => {
@@ -144,7 +148,7 @@ async function addFolder() {
   const picked = await openDialog({
     directory: true,
     multiple: false,
-    title: "选择要压缩的文件夹",
+    title: t("create.pick.folder"),
   });
   if (typeof picked !== "string") return;
   if (!sources.value.includes(picked)) sources.value.push(picked);
@@ -162,7 +166,7 @@ function removeAt(index: number) {
 }
 
 async function changeDest() {
-  const picked = await pickSavePath(destName.value || `归档.${meta.value.ext}`, [
+  const picked = await pickSavePath(destName.value || `${t("create.defaultName")}.${meta.value.ext}`, [
     meta.value.ext,
   ]);
   if (!picked) return;
@@ -295,9 +299,9 @@ function onKeydown(event: KeyboardEvent) {
 
 <template>
   <div class="sheet-backdrop" @click.self="emit('close')">
-    <section class="sheet" role="dialog" aria-label="压缩">
+    <section class="sheet" role="dialog" :aria-label="t('create.title')">
       <header class="sheet-head">
-        <h2 class="sheet-title">压缩</h2>
+        <h2 class="sheet-title">{{ t("create.title") }}</h2>
         <button
           ref="formatButton"
           class="format-picker"
@@ -319,27 +323,42 @@ function onKeydown(event: KeyboardEvent) {
             <li v-for="(path, index) in sources" :key="path" class="source-item">
               <span class="source-name">{{ basename(path) }}</span>
               <span class="source-dir">{{ path.replace(/\/[^/]+$/, "").replace(/^\/Users\/[^/]+/, "~") }}</span>
-              <button class="source-remove" type="button" title="移除" @click="removeAt(index)">
+              <button
+                class="source-remove"
+                type="button"
+                :title="t('create.source.remove')"
+                @click="removeAt(index)"
+              >
                 ×
               </button>
             </li>
           </ul>
-          <p v-else class="source-empty">还没有添加内容</p>
+          <p v-else class="source-empty">{{ t("create.source.empty") }}</p>
           <div class="source-add">
-            <button class="mini-button" type="button" @click="addFiles">添加文件…</button>
-            <button class="mini-button" type="button" @click="addFolder">添加文件夹…</button>
+            <button class="mini-button" type="button" @click="addFiles">
+              {{ t("create.source.addFiles") }}
+            </button>
+            <button class="mini-button" type="button" @click="addFolder">
+              {{ t("create.source.addFolder") }}
+            </button>
           </div>
         </div>
 
         <div class="dest-row">
           <span class="dest-text" :title="resolved || dest">{{ destLabel }}</span>
-          <button class="link-button" type="button" @click="changeDest">更改…</button>
+          <button class="link-button" type="button" @click="changeDest">
+            {{ t("create.dest.change") }}
+          </button>
         </div>
 
-        <p v-if="renamed" class="hint">同名文件已存在，将存为「{{ resolvedName }}」</p>
+        <p v-if="renamed" class="hint">
+          {{ t("create.dest.renamed", { name: resolvedName }) }}
+        </p>
 
         <div class="param-card">
-          <p class="param-title">压缩方式：<strong>{{ LEVELS[levelIndex].label }}</strong></p>
+          <p class="param-title">
+            {{ t("create.level.title") }}<strong>{{ t(LEVELS[levelIndex].key) }}</strong>
+          </p>
 
           <div class="level">
             <input
@@ -349,11 +368,11 @@ function onKeydown(event: KeyboardEvent) {
               :min="0"
               :max="LEVELS.length - 1"
               :step="1"
-              aria-label="压缩等级"
+              :aria-label="t('create.level.aria')"
             />
             <span
               v-for="(item, index) in LEVELS"
-              :key="item.label"
+              :key="item.key"
               class="tick"
               :style="tickStyle(index)"
             />
@@ -361,18 +380,18 @@ function onKeydown(event: KeyboardEvent) {
           <div class="level-labels">
             <button
               v-for="(item, index) in LEVELS"
-              :key="item.label"
+              :key="item.key"
               type="button"
               class="level-label"
               :class="{ 'is-on': levelIndex === index }"
               @click="levelIndex = index"
             >
-              {{ item.label }}
+              {{ t(item.key) }}
             </button>
           </div>
 
           <div class="param-row">
-            <label class="param-label" for="plico-split">分割：</label>
+            <label class="param-label" for="plico-split">{{ t("create.split.label") }}</label>
             <div class="split-field">
               <input
                 id="plico-split"
@@ -380,7 +399,7 @@ function onKeydown(event: KeyboardEvent) {
                 class="param-input split-input"
                 :disabled="splitLocked"
                 inputmode="decimal"
-                placeholder="例：5"
+                :placeholder="t('create.split.placeholder')"
                 spellcheck="false"
                 autocomplete="off"
               />
@@ -389,7 +408,7 @@ function onKeydown(event: KeyboardEvent) {
                 ref="splitButton"
                 class="split-toggle"
                 type="button"
-                title="常用分卷大小"
+                :title="t('create.split.presets')"
                 :aria-expanded="splitMenuOpen"
                 @click="toggleSplitMenu"
               >
@@ -401,14 +420,14 @@ function onKeydown(event: KeyboardEvent) {
           </div>
 
           <div class="param-row">
-            <label class="param-label" for="plico-password">密码：</label>
+            <label class="param-label" for="plico-password">{{ t("create.password.label") }}</label>
             <div class="param-input-wrap" :class="{ 'is-off': !canEncrypt }">
               <input
                 id="plico-password"
                 v-model="password"
                 class="param-input"
                 type="password"
-                :placeholder="canEncrypt ? '' : '该格式不支持加密'"
+                :placeholder="canEncrypt ? '' : t('create.password.unsupported')"
                 :disabled="!canEncrypt"
                 spellcheck="false"
                 autocomplete="new-password"
@@ -421,7 +440,7 @@ function onKeydown(event: KeyboardEvent) {
           </div>
 
           <div class="param-row">
-            <label class="param-label" for="plico-repeat">重复：</label>
+            <label class="param-label" for="plico-repeat">{{ t("create.password.repeat") }}</label>
             <div class="param-input-wrap" :class="{ 'is-off': !canEncrypt }">
               <input
                 id="plico-repeat"
@@ -435,15 +454,15 @@ function onKeydown(event: KeyboardEvent) {
             </div>
           </div>
 
-          <p v-if="passwordMismatch" class="param-error">两次输入的密码不一致</p>
-          <p v-else-if="splitLocked" class="param-error">加密 7z 暂不支持分卷</p>
-          <p v-else-if="splitInvalid" class="param-error">分卷大小需大于 0，单位 MB</p>
+          <p v-if="passwordMismatch" class="param-error">{{ t("create.error.mismatch") }}</p>
+          <p v-else-if="splitLocked" class="param-error">{{ t("create.error.splitLocked") }}</p>
+          <p v-else-if="splitInvalid" class="param-error">{{ t("create.error.splitInvalid") }}</p>
         </div>
 
         <ul class="options">
           <li class="option-row">
             <input id="plico-exclude-mac" v-model="excludeMac" type="checkbox" class="option-box" />
-            <label for="plico-exclude-mac">排除 Mac 资源文件（.DS_Store、._*）</label>
+            <label for="plico-exclude-mac">{{ t("create.option.excludeMac") }}</label>
           </li>
           <li class="option-row">
             <input
@@ -453,21 +472,31 @@ function onKeydown(event: KeyboardEvent) {
               class="option-box"
               :disabled="sources.length < 2"
             />
-            <label for="plico-each" :class="{ 'is-off': sources.length < 2 }">分别压缩每个文件</label>
+            <label for="plico-each" :class="{ 'is-off': sources.length < 2 }">{{
+                t("create.option.each")
+              }}</label>
           </li>
           <li class="option-row">
             <input id="plico-delete" v-model="deleteSource" type="checkbox" class="option-box" />
-            <label for="plico-delete">压缩后删除原文件</label>
+            <label for="plico-delete">{{ t("create.option.delete") }}</label>
           </li>
         </ul>
-        <p v-if="deleteSource" class="delete-warn">原文件会被删除，且无法撤销</p>
+        <p v-if="deleteSource" class="delete-warn">{{ t("create.option.deleteWarn") }}</p>
       </div>
 
       <footer class="sheet-foot">
-        <p class="foot-note">{{ sources.length ? `共 ${sources.length} 项` : "拖入文件即可开始" }}</p>
-        <button class="mini-button" type="button" @click="emit('close')">取消</button>
+        <p class="foot-note">
+          {{
+            sources.length
+              ? t("create.foot.count", { n: sources.length })
+              : t("create.foot.hint")
+          }}
+        </p>
+        <button class="mini-button" type="button" @click="emit('close')">
+          {{ t("app.action.cancel") }}
+        </button>
         <button class="primary-button" type="button" :disabled="!canStart" @click="start">
-          压缩
+          {{ t("create.foot.start") }}
         </button>
       </footer>
     </section>
@@ -497,7 +526,7 @@ function onKeydown(event: KeyboardEvent) {
         >
           <span class="fmt-icon fmt-icon--sm" :style="{ background: item.color }">{{ item.short }}</span>
           <span class="format-menu-name">{{ item.value.toUpperCase() }}</span>
-          <span v-if="item.secret" class="format-menu-tag">可加密</span>
+          <span v-if="item.secret" class="format-menu-tag">{{ t("create.tag.secret") }}</span>
           <svg v-if="format === item.value" class="check" viewBox="0 0 12 12" aria-hidden="true">
             <path d="M2.5 6.4 4.8 8.7 9.5 3.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
           </svg>

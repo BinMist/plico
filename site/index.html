@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Plico — 轻巧的 macOS 压缩与解压</title>
+<meta name="description" content="Plico 是一个为 macOS 做的压缩与解压工具：列表自绘、键盘可达、支持 zip / 7z / rar / tar 家族，写入 7 种格式。" />
+<style>
+  /* ===== 基础 ===== */
+  :root {
+    --bg: #fbfbfd;
+    --bg-elev: #ffffff;
+    --text: #1d1d1f;
+    --text-2: #6e6e73;
+    --line: rgba(0, 0, 0, 0.09);
+    --accent: #0a84ff;
+    --accent-ink: #ffffff;
+    --shadow: 0 20px 50px rgba(0, 0, 0, 0.10), 0 2px 8px rgba(0, 0, 0, 0.05);
+    --radius: 18px;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b0b0d;
+      --bg-elev: #16161a;
+      --text: #f5f5f7;
+      --text-2: #98989d;
+      --line: rgba(255, 255, 255, 0.11);
+      --accent: #0a84ff;
+      --shadow: 0 24px 60px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+      "Helvetica Neue", Arial, sans-serif;
+    font-size: 16px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { width: min(1000px, calc(100% - 48px)); margin: 0 auto; }
+
+  /* ===== 导航 ===== */
+  nav {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    background: color-mix(in srgb, var(--bg) 78%, transparent);
+    border-bottom: 1px solid var(--line);
+  }
+  nav .wrap {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 52px;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: -0.01em; }
+  .brand svg { display: block; }
+  .nav-links { display: flex; align-items: center; gap: 22px; font-size: 13px; }
+  .nav-links a { color: var(--text-2); }
+  .nav-links a:hover { color: var(--text); text-decoration: none; }
+
+  /* ===== Hero ===== */
+  header.hero { padding: 88px 0 56px; text-align: center; }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 11px;
+    margin-bottom: 22px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--text-2);
+    background: var(--bg-elev);
+  }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: #30d158; }
+  h1 {
+    margin: 0 0 14px;
+    font-size: clamp(34px, 5vw, 54px);
+    line-height: 1.1;
+    letter-spacing: -0.025em;
+    font-weight: 700;
+  }
+  .lede {
+    margin: 0 auto 30px;
+    max-width: 560px;
+    font-size: 17px;
+    color: var(--text-2);
+  }
+  .cta-row { display: flex; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap; }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 11px 22px;
+    border-radius: 999px;
+    font-size: 14px;
+    font-weight: 500;
+    border: 1px solid transparent;
+    cursor: pointer;
+  }
+  .btn-primary { background: var(--accent); color: var(--accent-ink); }
+  .btn-primary:hover { text-decoration: none; filter: brightness(1.06); }
+  .btn-ghost { border-color: var(--line); color: var(--text); background: var(--bg-elev); }
+  .btn-ghost:hover { text-decoration: none; border-color: color-mix(in srgb, var(--text) 30%, var(--line)); }
+  .meta { margin-top: 14px; font-size: 12px; color: var(--text-2); }
+
+  /* ===== 截图 ===== */
+  .shot {
+    margin: 10px auto 0;
+    max-width: 860px;
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--bg-elev);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .shot-bar {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 34px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 60%, var(--bg-elev));
+  }
+  .light { width: 10px; height: 10px; border-radius: 50%; }
+  .shot-title { margin-left: 8px; font-size: 11px; color: var(--text-2); }
+  .shot-body { display: grid; grid-template-columns: 186px 1fr; min-height: 300px; }
+  .shot-side {
+    padding: 14px 10px;
+    border-right: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 70%, transparent);
+    font-size: 11.5px;
+  }
+  .side-label { color: var(--text-2); font-size: 10px; margin: 10px 6px 4px; letter-spacing: 0.03em; }
+  .side-item { padding: 4px 7px; border-radius: 5px; color: var(--text); }
+  .side-item.on { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .shot-main { padding: 0; }
+  .shot-toolbar {
+    display: flex; align-items: center; justify-content: space-between;
+    height: 40px; padding: 0 12px; border-bottom: 1px solid var(--line);
+    font-size: 11.5px; color: var(--text-2);
+  }
+  .pill { padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; font-size: 11px; }
+  table.rows { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.rows th {
+    text-align: left; font-weight: 500; font-size: 10.5px; color: var(--text-2);
+    padding: 6px 12px; border-bottom: 1px solid var(--line);
+  }
+  table.rows th:last-child, table.rows td:last-child { text-align: right; }
+  table.rows td { padding: 5px 12px; border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  table.rows tr.sel td { background: var(--accent); color: #fff; }
+  .ficon { display: inline-block; width: 13px; margin-right: 6px; opacity: 0.75; }
+
+  /* ===== 特性 ===== */
+  section { padding: 64px 0; }
+  section + section { border-top: 1px solid var(--line); }
+  h2 { margin: 0 0 8px; font-size: 26px; letter-spacing: -0.02em; }
+  .sub { margin: 0 0 32px; color: var(--text-2); font-size: 15px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .card {
+    padding: 20px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--bg-elev);
+  }
+  .card h3 { margin: 0 0 6px; font-size: 14.5px; }
+  .card p { margin: 0; font-size: 13px; color: var(--text-2); }
+  .card .kbd { display: inline-block; padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; font-size: 11px; }
+
+  /* ===== 格式表 ===== */
+  .formats { display: grid; grid-template-columns: 1fr 1fr; gap: 0; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .formats div { padding: 13px 18px; font-size: 13px; border-bottom: 1px solid var(--line); }
+  .formats div:nth-child(odd) { color: var(--text-2); background: color-mix(in srgb, var(--bg) 45%, var(--bg-elev)); }
+  .formats div:nth-last-child(-n + 2) { border-bottom: 0; }
+
+  /* ===== 安装步骤 ===== */
+  ol.steps { margin: 0; padding-left: 0; list-style: none; counter-reset: step; }
+  ol.steps li {
+    counter-increment: step;
+    position: relative;
+    padding: 0 0 18px 40px;
+    font-size: 14px;
+  }
+  ol.steps li::before {
+    content: counter(step);
+    position: absolute; left: 0; top: 1px;
+    width: 24px; height: 24px; border-radius: 50%;
+    display: grid; place-items: center;
+    font-size: 12px; font-weight: 600;
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
+  }
+  code {
+    padding: 1px 6px; border-radius: 5px;
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+    font-family: "SF Mono", ui-monospace, Menlo, monospace;
+    font-size: 12.5px;
+  }
+  pre {
+    margin: 12px 0 0;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: #101014;
+    color: #e6e6ea;
+    overflow: auto;
+    font-family: "SF Mono", ui-monospace, Menlo, monospace;
+    font-size: 12.5px;
+    line-height: 1.6;
+  }
+  .note {
+    margin-top: 18px; padding: 14px 16px;
+    border-left: 3px solid var(--accent);
+    border-radius: 0 10px 10px 0;
+    background: color-mix(in srgb, var(--accent) 7%, var(--bg-elev));
+    font-size: 13px; color: var(--text-2);
+  }
+
+  footer { padding: 36px 0 60px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--text-2); }
+  footer .wrap { display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+
+  @media (max-width: 780px) {
+    .grid { grid-template-columns: 1fr; }
+    .shot-body { grid-template-columns: 1fr; }
+    .shot-side { display: none; }
+    .nav-links { gap: 14px; }
+    .formats { grid-template-columns: 1fr; }
+    .formats div:nth-child(odd) { background: transparent; }
+    .formats div { border-bottom: 1px solid var(--line) !important; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ===== 导航 ===== -->
+<nav>
+  <div class="wrap">
+    <div class="brand">
+      <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+        <rect x="1" y="3" width="18" height="14" rx="4" fill="url(#g)" />
+        <path d="M6 7.2h8M6 10h8M6 12.8h5" stroke="#fff" stroke-width="1.4" stroke-linecap="round" />
+        <defs>
+          <linearGradient id="g" x1="1" y1="3" x2="19" y2="17" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#5ac8fa" /><stop offset="1" stop-color="#0a84ff" />
+          </linearGradient>
+        </defs>
+      </svg>
+      <span>Plico</span>
+    </div>
+    <div class="nav-links">
+      <a href="#features">功能</a>
+      <a href="#formats">格式</a>
+      <a href="#install">安装</a>
+      <a href="#cli">命令行</a>
+    </div>
+  </div>
+</nav>
+
+<!-- ===== Hero ===== -->
+<header class="hero">
+  <div class="wrap">
+    <span class="badge"><span class="dot"></span><span>v0.2.0 · macOS 12+ · Apple Silicon</span></span>
+    <h1>压缩与解压，<br />干净利落。</h1>
+    <p class="lede">
+      Plico 是一个为 macOS 从零写起的归档工具。列表是自绘的，键盘能走完所有操作；
+      界面按 Finder 的度量来，放进系统里不突兀。
+    </p>
+    <div class="cta-row">
+      <a class="btn btn-primary" id="download" href="https://gitee.com/binsail/plico/releases">
+        <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M8 1.5v8m0 0L5 6.6M8 9.5l3-2.9M2.5 11v2.2c0 .7.6 1.3 1.3 1.3h8.4c.7 0 1.3-.6 1.3-1.3V11"
+                fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>下载 .dmg</span>
+      </a>
+      <a class="btn btn-ghost" href="https://gitee.com/binsail/plico">源代码</a>
+    </div>
+    <p class="meta" id="meta">7.9 MB · ad-hoc 签名 · 首次打开需在「系统设置 → 隐私与安全性」放行</p>
+
+    <!-- 界面示意：按应用里真实的 50px 工具栏 / 220px 侧栏 / 28px 行高绘制 -->
+    <div class="shot" role="img" aria-label="Plico 主界面示意：左侧栏、工具栏与归档列表">
+      <div class="shot-bar">
+        <span class="light" style="background:#ff5f57"></span>
+        <span class="light" style="background:#febc2e"></span>
+        <span class="light" style="background:#28c840"></span>
+        <span class="shot-title">project-assets.7z · 7z · 42 个项目</span>
+      </div>
+      <div class="shot-body">
+        <div class="shot-side">
+          <div class="side-label">位置</div>
+          <div class="side-item on">当前归档</div>
+          <div class="side-label">常用</div>
+          <div class="side-item">最近打开</div>
+          <div class="side-item">压缩记录</div>
+        </div>
+        <div class="shot-main">
+          <div class="shot-toolbar">
+            <span>7z · 42 个项目</span>
+            <span><span class="pill">解压所选 (3)…</span></span>
+          </div>
+          <table class="rows">
+            <thead>
+              <tr><th>名称</th><th>大小</th><th>压缩后</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><span class="ficon">▸</span>src</td><td>—</td><td>—</td></tr>
+              <tr class="sel"><td><span class="ficon">▸</span>assets</td><td>—</td><td>—</td></tr>
+              <tr class="sel"><td><span class="ficon">·</span>hero@2x.png</td><td>1.2 MB</td><td>980 KB</td></tr>
+              <tr><td><span class="ficon">·</span>README.md</td><td>6 KB</td><td>2 KB</td></tr>
+              <tr><td><span class="ficon">·</span>tauri.conf.json</td><td>2 KB</td><td>1 KB</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- ===== 功能 ===== -->
+<section id="features">
+  <div class="wrap">
+    <h2>为键盘和触控板写的</h2>
+    <p class="sub">不追求塞满功能，只把常用的几件事做顺。</p>
+    <div class="grid">
+      <div class="card">
+        <h3>流式解压</h3>
+        <p>大包边解边写，进度条走的是真实字节数。同名文件可选保留两者、跳过或覆盖。</p>
+      </div>
+      <div class="card">
+        <h3>目录树与逐行导航</h3>
+        <p><span class="kbd">↑</span> <span class="kbd">↓</span> 逐行移动，<span class="kbd">←</span> <span class="kbd">→</span> 收起展开，<span class="kbd">⌘↑</span> <span class="kbd">⌘↓</span> 首尾跳转。</p>
+      </div>
+      <div class="card">
+        <h3>多选批量操作</h3>
+        <p><span class="kbd">⌘A</span> 全选后一次解压所选，或右键复制路径、在访达中定位。</p>
+      </div>
+      <div class="card">
+        <h3>预览带语法高亮</h3>
+        <p>空格预览代码与文本，十种语言着色，超过 200 KB 自动退回纯文本。</p>
+      </div>
+      <div class="card">
+        <h3>拖到 Finder 即解压</h3>
+        <p>把选中的条目直接拖出窗口，落到桌面或任意文件夹，等价于解压到那里。</p>
+      </div>
+      <div class="card">
+        <h3>访达扩展</h3>
+        <p>右键直接「用 Plico 解压到此处」「压缩此文件夹」，不用先开窗口。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== 格式 ===== -->
+<section id="formats">
+  <div class="wrap">
+    <h2>能读，也能写</h2>
+    <p class="sub">写 zip / 7z 时支持密码；7z 用随包的 7-Zip 23.01 引擎，RAR 只读。</p>
+    <div class="formats">
+      <div>读取</div><div>zip · 7z · rar / rar5 · tar · tar.gz · tar.bz2 · tar.xz · tar.zst · gz · bz2 · xz · zst</div>
+      <div>写入</div><div>zip · 7z · tar · tar.gz · tar.bz2 · tar.xz · tar.zst</div>
+      <div>加密</div><div>zip（ZipCrypto）· 7z（AES-256，含加密文件名包读取）</div>
+      <div>分卷</div><div>zip / 7z 支持按 MB 切分，加密 7z 不分卷</div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== 安装 ===== -->
+<section id="install">
+  <div class="wrap">
+    <h2>安装</h2>
+    <p class="sub">没有 Apple Developer ID，所以系统会给一次「未验证开发者」的提示。</p>
+    <ol class="steps">
+      <li>下载 <code>Plico_0.2.0_aarch64.dmg</code>，双击打开。</li>
+      <li>把 Plico 拖到 Applications 文件夹。</li>
+      <li>第一次打开如果被拦下，到「系统设置 → 隐私与安全性」点「仍要打开」；或在终端执行：</li>
+      <li style="padding-left:40px;margin-top:-6px;">
+        <pre>xattr -dr com.apple.quarantine /Applications/Plico.app</pre>
+      </li>
+      <li>启用访达扩展：「系统设置 → 通用 → 登录项与扩展 → 访达扩展」勾上 Plico。</li>
+    </ol>
+    <div class="note">
+      当前构建是 Apple Silicon（arm64）。Intel Mac 需要自行 <code>cargo build</code>，
+      7-Zip 二进制已随包提供 universal 版。
+    </div>
+  </div>
+</section>
+
+<!-- ===== 命令行 ===== -->
+<section id="cli">
+  <div class="wrap">
+    <h2>命令行也是同一套引擎</h2>
+    <p class="sub"><code>plic</code> 和 app 共享 <code>plico-core</code> / <code>plico-formats</code>，行为一致。</p>
+    <pre>plic l  project.7z            # 列目录
+plic x  project.7z -o ./out   # 解压
+plic c  src -o src.zip        # 压缩
+plic t  project.7z            # 校验
+plic l  project.7z --json     # stdout 只出数据</pre>
+    <div class="note">
+      CLI 的退出码是固定的：0 成功、2 用法错误、3 归档损坏、4 需要密码、5 冲突未解决。
+      脚本里可以放心用。
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>© 2026 Plico · 用 Tauri 2 + Rust 写的</span>
+    <span>第三方组件：7-Zip 23.01（LGPL-2.1 + unRAR 限制）</span>
+  </div>
+</footer>
+
+<script>
+  // 下载按钮指向最新 Release；拿不到就保留静态链接，不影响页面可用
+  (async function () {
+    const url = "https://gitee.com/binsail/plico/releases/latest";
+    const btn = document.getElementById("download");
+    try {
+      const res = await fetch("https://gitee.com/api/v5/repos/binsail/plico/releases/latest");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.tag_name) {
+        btn.href = "https://gitee.com/binsail/plico/releases/tag/" + data.tag_name;
+      }
+    } catch (err) {
+      // 离线或被墙时静态链接就够了
+    }
+  })();
+</script>
+</body>
+</html>

@@ -19,11 +19,17 @@ import {
 import CreateDialog from "./components/CreateDialog.vue";
 import HomeView from "./components/HomeView.vue";
 import PasswordDialog from "./components/PasswordDialog.vue";
+import SettingsDialog from "./components/SettingsDialog.vue";
 import UpdateDialog from "./components/UpdateDialog.vue";
+import { usePrefsStore } from "./stores/prefs";
+import { t, tError } from "./i18n";
 import { basename, humanSize, ratio, relativeTime } from "./types";
 import type { DragItem, Entry } from "./types";
 
 const store = useArchiveStore();
+const prefs = usePrefsStore();
+/** 设置面板：⌘, 打开，和压缩面板一样是 sheet */
+const settingsOpen = ref(false);
 
 /** 行高与列表滚动位置：条目过万时只渲染视口内的行。 */
 const ROW_HEIGHT = 28;
@@ -108,14 +114,16 @@ const historyItems = computed(() =>
 );
 
 const viewTitle = computed(() => {
-  if (store.view === "opened") return "最近打开";
-  if (store.view === "created") return "压缩记录";
+  if (store.view === "opened") return t("app.sidebar.recent");
+  if (store.view === "created") return t("app.sidebar.created");
   return store.title;
 });
 
 const viewSubtitle = computed(() => {
   if (store.view === "archive") return subtitle.value;
-  return historyItems.value.length ? `${historyItems.value.length} 条` : "";
+  return historyItems.value.length
+    ? t("app.history.count", { n: historyItems.value.length })
+    : "";
 });
 
 const shortPath = (path: string) => path.replace(/^\/Users\/[^/]+/, "~");
@@ -189,31 +197,36 @@ watch(searchText, (value) => {
 
 const subtitle = computed(() => {
   if (!store.info) return "";
-  const parts = [store.info.format, `${store.info.entryCount} 个项目`];
-  if (store.info.encrypted) parts.push("已加密");
+  const parts = [store.info.format, t("app.status.items", { n: store.info.entryCount })];
+  if (store.info.encrypted) parts.push(t("app.status.encrypted"));
   return parts.join(" · ");
 });
 
 const summary = computed(() => {
   if (store.view !== "archive") {
-    return `${historyItems.value.length} 条记录`;
+    return t("app.status.records", { n: historyItems.value.length });
   }
-  if (!store.info) return "未打开归档";
+  if (!store.info) return t("app.status.unopened");
   if (store.filtered) {
-    return `筛选出 ${store.entryCount} 项，共 ${humanSize(store.info.totalSize)}`;
+    return t("app.status.filtered", {
+      n: store.entryCount,
+      size: humanSize(store.info.totalSize),
+    });
   }
-  return `${store.info.entryCount} 个项目，共 ${humanSize(store.info.totalSize)}`;
+  return t("app.status.summary", {
+    n: store.info.entryCount,
+    size: humanSize(store.info.totalSize),
+  });
 });
 
 const selectionLabel = computed(() => {
   if (store.selection.length === 0) return "";
-  const bytes = store.selection.length;
-  return `已选 ${bytes} 项`;
+  return t("app.status.selected", { n: store.selection.length });
 });
 
 const ratioLabel = computed(() => {
   if (!store.info || store.info.totalCompressed === 0) return "";
-  return `压缩比 ${ratio(store.info).toFixed(2)}×`;
+  return t("app.status.ratio", { value: ratio(store.info).toFixed(2) });
 });
 
 const percentText = computed(() => {
@@ -239,19 +252,21 @@ function onPassword(password: string) {
 
 async function extractSelected() {
   if (!store.path || store.selection.length === 0) return;
-  const dest = await pickDirectory(`解压所选的 ${store.selection.length} 项到…`);
+  const dest = await pickDirectory(
+    t("app.pick.extractSelected", { n: store.selection.length }),
+  );
   if (dest) await store.extractTo(dest, store.selection);
 }
 
 async function extractArchive() {
   if (!store.path) return;
-  const dest = await pickDirectory("选择解压位置");
+  const dest = await pickDirectory(t("app.pick.extractDest"));
   if (dest) await store.extractTo(dest);
 }
 
 /** 双击/回车：把这一项（目录则整棵子树）解到选定位置。 */
 async function extractEntry(entry: Entry) {
-  const dest = await pickDirectory(`解压「${basename(entry.path)}」到…`);
+  const dest = await pickDirectory(t("app.pick.extractEntry", { name: basename(entry.path) }));
   if (!dest) return;
   const paths = entry.isDir
     ? [entry.path]
@@ -378,9 +393,10 @@ async function copyText(text: string) {
     document.execCommand("copy");
     area.remove();
   }
-  store.notice = store.selection.length > 1
-    ? `已复制 ${store.selection.length} 条路径`
-    : "已复制路径";
+  store.notice =
+    store.selection.length > 1
+      ? t("app.notice.copiedMany", { n: store.selection.length })
+      : t("app.notice.copied");
 }
 
 function ctxReveal() {
@@ -427,7 +443,7 @@ function onRowDragStart(entry: Entry, event: DragEvent) {
     // 还没解好：先别让拖动开始，把热身补上并提示
     event.preventDefault();
     warmDrag(entry);
-    store.notice = "正在准备文件，稍等再拖一次";
+    store.notice = t("app.notice.dragPreparing");
     return;
   }
   event.dataTransfer?.setData(
@@ -488,9 +504,15 @@ function entryByPath(path: string): Entry | undefined {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  // 压缩面板开着时，列表快捷键让位（面板自己处理 Esc / ⌘↩）
-  if (createOpen.value) return;
+  // 压缩面板 / 设置面板开着时，列表快捷键让位（面板自己处理 Esc / ⌘↩）
+  if (createOpen.value || settingsOpen.value) return;
   const meta = event.metaKey;
+
+  if (meta && event.key === ",") {
+    event.preventDefault();
+    settingsOpen.value = true;
+    return;
+  }
 
   if (meta && event.key.toLowerCase() === "o") {
     event.preventDefault();
@@ -501,7 +523,7 @@ function onKeydown(event: KeyboardEvent) {
     // Finder 的习惯：⌘N 新窗口，⌘O 才是在当前窗口换归档
     event.preventDefault();
     void newWindow().catch((err) => {
-      store.notice = `打开新窗口失败：${err}`;
+      store.notice = t("app.notice.newWindowFailed", { error: String(err) });
     });
     return;
   }
@@ -631,6 +653,8 @@ watch(
 onMounted(async () => {
   // 新窗口里任何一步失败都会让后面的待开路径取不到，这里兜住并显示出来
   try {
+  // 语言得先定下来：下面这些事件回调里的文案都按它选词
+  await prefs.load();
   window.addEventListener("keydown", onKeydown);
   window.addEventListener("click", closeContextMenu);
   window.addEventListener("blur", closeContextMenu);
@@ -666,7 +690,7 @@ onMounted(async () => {
     // 当前窗口已经有归档：另开一个窗口去装，别把手上这份顶掉
     if (store.path) {
       void newWindow(event.payload).catch((err) => {
-        store.notice = `打开新窗口失败：${err}`;
+        store.notice = t("app.notice.newWindowFailed", { error: String(err) });
       });
       return;
     }
@@ -687,7 +711,9 @@ onMounted(async () => {
   if (pending) await store.open(pending);
   await syncWindowSize(Boolean(store.path));
   } catch (err) {
-    store.error = `初始化失败：${err instanceof Error ? err.message : String(err)}`;
+    store.error = t("app.error.init", {
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 });
 
@@ -712,8 +738,9 @@ onUnmounted(() => {
   <UpdateDialog
     v-if="store.update"
     :info="store.update"
-    :busy="false"
-    @download="store.openUpdatePage"
+    :installing="store.updateInstalling"
+    :progress="store.updateProgress"
+    @install="store.installUpdate"
     @close="store.update = null"
   />
 
@@ -728,7 +755,7 @@ onUnmounted(() => {
           v-model="searchText"
           class="search-field"
           type="search"
-          placeholder="筛选"
+          :placeholder="t('app.search.placeholder')"
           spellcheck="false"
           :disabled="!store.path"
         />
@@ -739,7 +766,7 @@ onUnmounted(() => {
           :disabled="!store.path || store.busy"
           @click="extractSelected"
         >
-          解压所选 ({{ store.selection.length }})…
+          {{ t("app.action.extractSelected", { n: store.selection.length }) }}
         </button>
         <button
           class="open-button"
@@ -747,7 +774,7 @@ onUnmounted(() => {
           :disabled="!store.path || store.busy || store.view !== 'archive'"
           @click="extractArchive"
         >
-          解压…
+          {{ t("app.action.extract") }}
         </button>
         <button
           class="open-button"
@@ -755,9 +782,14 @@ onUnmounted(() => {
           :disabled="store.busy"
           @click="createOpen = true"
         >
-          压缩…
+          {{ t("app.action.compress") }}
         </button>
-        <button class="open-button" type="button" @click="openArchive">打开…</button>
+        <button class="open-button" type="button" @click="settingsOpen = true">
+          {{ t("home.settings") }}
+        </button>
+        <button class="open-button" type="button" @click="openArchive">
+          {{ t("app.action.open") }}
+        </button>
       </div>
     </header>
 
@@ -765,7 +797,7 @@ onUnmounted(() => {
       <div class="progress-fill" :style="{ width: progressWidth }"></div>
     </div>
 
-    <div v-if="store.error" class="banner banner-error">{{ store.error }}</div>
+    <div v-if="store.error" class="banner banner-error">{{ tError(store.error) }}</div>
     <div v-if="store.notice" class="banner banner-notice">
       {{ store.notice }}
       <button class="banner-close" type="button" @click="store.notice = null">×</button>
@@ -773,23 +805,23 @@ onUnmounted(() => {
 
     <div class="body">
       <aside class="sidebar">
-        <div class="sidebar-section">位置</div>
+        <div class="sidebar-section">{{ t("app.sidebar.location") }}</div>
         <button
           class="sidebar-item"
           :class="{ 'is-active': store.view === 'archive' }"
           type="button"
           @click="store.showView('archive')"
         >
-          当前归档
+          {{ t("app.sidebar.current") }}
         </button>
-        <div class="sidebar-section">常用</div>
+        <div class="sidebar-section">{{ t("app.sidebar.common") }}</div>
         <button
           class="sidebar-item"
           :class="{ 'is-active': store.view === 'opened' }"
           type="button"
           @click="store.showView('opened')"
         >
-          最近打开
+          {{ t("app.sidebar.recent") }}
         </button>
         <button
           class="sidebar-item"
@@ -797,7 +829,7 @@ onUnmounted(() => {
           type="button"
           @click="store.showView('created')"
         >
-          压缩记录
+          {{ t("app.sidebar.created") }}
         </button>
       </aside>
 
@@ -810,13 +842,13 @@ onUnmounted(() => {
               type="button"
               @click="store.clearHistory(store.view === 'opened' ? 'opened' : 'created')"
             >
-              清空
+              {{ t("app.action.clear") }}
             </button>
           </div>
 
           <div v-if="historyItems.length === 0" class="empty">
-            <p class="empty-title">还没有记录</p>
-            <p class="empty-hint">这里只留在本机，最多记 30 条</p>
+            <p class="empty-title">{{ t("app.history.empty") }}</p>
+            <p class="empty-hint">{{ t("app.history.emptyHint") }}</p>
           </div>
 
           <div v-else class="history-list">
@@ -840,7 +872,13 @@ onUnmounted(() => {
               </svg>
               <span class="history-name">{{ item.name }}</span>
               <span class="history-path">{{ shortPath(item.path) }}</span>
-              <span class="history-meta">{{ item.count }} 项 · {{ humanSize(item.bytes) }} · {{ relativeTime(item.at) }}</span>
+              <span class="history-meta">{{
+                t("app.history.item", {
+                  count: item.count,
+                  size: humanSize(item.bytes),
+                  when: relativeTime(item.at),
+                })
+              }}</span>
             </button>
           </div>
         </div>
@@ -852,31 +890,35 @@ onUnmounted(() => {
               type="button"
               @click="store.setSort('name')"
             >
-              名称<span v-if="sortMark('name')" class="sort-mark">{{ sortMark("name") }}</span>
+              {{ t("app.column.name") }}<span v-if="sortMark('name')" class="sort-mark">{{ sortMark("name") }}</span>
             </button>
             <button
               class="col-size col-head"
               type="button"
               @click="store.setSort('size')"
             >
-              大小<span v-if="sortMark('size')" class="sort-mark">{{ sortMark("size") }}</span>
+              {{ t("app.column.size") }}<span v-if="sortMark('size')" class="sort-mark">{{ sortMark("size") }}</span>
             </button>
             <button
               class="col-size col-head"
               type="button"
               @click="store.setSort('compressed')"
             >
-              压缩后<span v-if="sortMark('compressed')" class="sort-mark">{{
+              {{ t("app.column.compressed") }}<span v-if="sortMark('compressed')" class="sort-mark">{{
                 sortMark("compressed")
               }}</span>
             </button>
             <button
               class="collapse-all"
               type="button"
-              :title="store.collapsed.length ? '展开所有目录' : '收起所有目录'"
+              :title="
+                store.collapsed.length
+                  ? t('app.collapse.hintExpanded')
+                  : t('app.collapse.hint')
+              "
               @click="store.collapsed.length ? store.expandAll() : store.collapseAll()"
             >
-              {{ store.collapsed.length ? "全部展开" : "全部收起" }}
+              {{ store.collapsed.length ? t("app.collapse.expand") : t("app.collapse.all") }}
             </button>
           </div>
 
@@ -952,7 +994,7 @@ onUnmounted(() => {
                     </svg>
                     <span class="name-text">{{ basename(row.entry.path) }}</span>
                     <span
-                      v-if="row.entry.path !== basename(row.entry.path)"
+                      v-if="prefs.showPathHint && row.entry.path !== basename(row.entry.path)"
                       class="path-hint"
                       >{{ row.entry.path }}</span
                     >
@@ -972,16 +1014,16 @@ onUnmounted(() => {
             </div>
 
             <div v-if="store.isEmpty" class="empty">
-              <p class="empty-title">把压缩包拖进来</p>
-              <p class="empty-hint">
-                或按 ⌘O 选择文件，支持 zip / 7z / rar / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / gz / bz2 / xz / zst
-              </p>
-              <button class="open-button" type="button" @click="openArchive">打开…</button>
+              <p class="empty-title">{{ t("app.empty.drop") }}</p>
+              <p class="empty-hint">{{ t("app.empty.dropHint") }}</p>
+              <button class="open-button" type="button" @click="openArchive">
+                {{ t("app.action.open") }}
+              </button>
             </div>
 
             <div v-else-if="store.entryCount === 0 && store.loading === false" class="empty">
-              <p class="empty-title">没有匹配的条目</p>
-              <p class="empty-hint">换个关键词试试，或清空右上角的筛选框</p>
+              <p class="empty-title">{{ t("app.empty.noMatch") }}</p>
+              <p class="empty-hint">{{ t("app.empty.noMatchHint") }}</p>
             </div>
           </div>
         </div>
@@ -995,28 +1037,30 @@ onUnmounted(() => {
         <div class="preview-meta">
           <span>
             {{ humanSize(store.preview.entry.size) }}
-            <span v-if="store.preview.truncated"> · 仅预览前 8 MB</span>
+            <span v-if="store.preview.truncated"> · {{ t("app.preview.truncated") }}</span>
           </span>
           <span v-if="store.preview.kind === 'image'" class="zoom-controls">
-            <button class="zoom-button" type="button" title="缩小" @click="zoomBy(1 / 1.25)">−</button>
-            <button class="zoom-button is-value" type="button" title="还原" @click="resetZoom">
+            <button class="zoom-button" type="button" title="t('app.preview.zoomOut')" @click="zoomBy(1 / 1.25)">−</button>
+            <button class="zoom-button is-value" type="button" title="t('app.preview.reset')" @click="resetZoom">
               {{ Math.round(zoom * 100) }}%
             </button>
-            <button class="zoom-button" type="button" title="放大" @click="zoomBy(1.25)">＋</button>
+            <button class="zoom-button" type="button" title="t('app.preview.zoomIn')" @click="zoomBy(1.25)">＋</button>
           </span>
           <button
             v-else-if="store.preview.kind === 'pdf'"
             class="zoom-button is-wide"
             type="button"
-            title="在系统的预览里打开，可翻页和缩放"
+            :title="t('app.preview.openInPreviewHint')"
             @click="openExternally"
           >
-            用预览打开
+            {{ t("app.preview.openInPreview") }}
           </button>
         </div>
         <div class="preview-body">
-          <p v-if="store.preview.loading" class="preview-hint">正在读取…</p>
-          <p v-else-if="store.preview.error" class="preview-hint">{{ store.preview.error }}</p>
+          <p v-if="store.preview.loading" class="preview-hint">{{ t("app.preview.loading") }}</p>
+          <p v-else-if="store.preview.error" class="preview-hint">
+            {{ tError(store.preview.error) }}
+          </p>
           <pre v-else-if="store.preview.kind === 'text'" class="preview-text"><span v-if="store.preview.html" v-html="store.preview.html"></span><template v-else>{{ store.preview.text }}</template></pre>
           <div
             v-else-if="store.preview.kind === 'image'"
@@ -1040,7 +1084,7 @@ onUnmounted(() => {
             :src="store.preview.url"
             type="application/pdf"
           />
-          <p v-else class="preview-hint">这个格式暂不支持预览，可以直接解压后用系统应用打开。</p>
+          <p v-else class="preview-hint">{{ t("app.preview.unsupported") }}</p>
         </div>
         <footer class="preview-foot">
           <button
@@ -1048,7 +1092,7 @@ onUnmounted(() => {
             type="button"
             @click="store.preview && extractEntry(store.preview.entry)"
           >
-            解压此项…
+            {{ t("app.preview.extract") }}
           </button>
         </footer>
       </aside>
@@ -1061,13 +1105,13 @@ onUnmounted(() => {
       @click.stop
       @contextmenu.prevent
     >
-      <button class="ctx-item" type="button" @click="ctxPreview">预览</button>
+      <button class="ctx-item" type="button" @click="ctxPreview">{{ t("app.ctx.preview") }}</button>
       <button class="ctx-item" type="button" @click="ctxExtract">
-        解压所选 ({{ store.selection.length }})…
+        {{ t("app.ctx.extract", { n: store.selection.length }) }}
       </button>
       <div class="ctx-separator"></div>
-      <button class="ctx-item" type="button" @click="ctxCopyPath">复制路径</button>
-      <button class="ctx-item" type="button" @click="ctxReveal">在访达中显示</button>
+      <button class="ctx-item" type="button" @click="ctxCopyPath">{{ t("app.ctx.copyPath") }}</button>
+      <button class="ctx-item" type="button" @click="ctxReveal">{{ t("app.ctx.reveal") }}</button>
     </div>
 
     <footer class="statusbar">
@@ -1075,10 +1119,13 @@ onUnmounted(() => {
       <span v-if="selectionLabel" class="status-selection">{{ selectionLabel }}</span>
       <span v-if="store.job" class="status-right status-job">
         <span class="job-text">
-          {{ store.jobKind === "create" ? "压缩中" : "解压中" }} {{ percentText }}
+          {{ store.jobKind === "create" ? t("app.job.creating") : t("app.job.extracting") }}
+          {{ percentText }}
           <span v-if="store.job.current" class="job-current">· {{ store.job.current }}</span>
         </span>
-        <button class="link-button" type="button" @click="store.cancel()">取消</button>
+        <button class="link-button" type="button" @click="store.cancel()">
+          {{ t("app.action.cancel") }}
+        </button>
       </span>
       <span v-else-if="ratioLabel && store.view === 'archive'" class="status-right">{{ ratioLabel }}</span>
     </footer>
@@ -1088,6 +1135,8 @@ onUnmounted(() => {
       ref="createDialog"
       @close="createOpen = false"
     />
+
+    <SettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
 
     <PasswordDialog
       v-if="store.needPassword && store.path"

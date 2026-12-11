@@ -5,9 +5,14 @@
  */
 import { onMounted, onUnmounted } from "vue";
 import type { UpdateInfo } from "../types";
+import { t } from "../i18n";
 
-const props = defineProps<{ info: UpdateInfo; busy: boolean }>();
-const emit = defineEmits<{ (e: "download", url: string): void; (e: "close"): void }>();
+const props = defineProps<{
+  info: UpdateInfo;
+  installing: boolean;
+  progress: number;
+}>();
+const emit = defineEmits<{ (e: "install"): void; (e: "close"): void }>();
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === "Escape") {
@@ -32,22 +37,28 @@ const notes = () => props.info.notes.trim();
 
 <template>
   <div class="backdrop" @click.self="emit('close')">
-    <section class="panel" role="dialog" aria-label="检查更新">
-      <h2 class="title">发现新版本 {{ info.latest }}</h2>
+    <section class="panel" role="dialog" :aria-label="t('update.aria')">
+      <h2 class="title">{{ t("update.title", { version: info.latest }) }}</h2>
       <p class="sub">
-        当前 {{ info.current }}
+        {{ t("update.current", { version: info.current }) }}
         <template v-if="published(info.publishedAt)"> · {{ published(info.publishedAt) }}</template>
       </p>
       <pre v-if="notes()" class="notes">{{ notes() }}</pre>
       <footer class="foot">
-        <button class="mini-button" type="button" @click="emit('close')">稍后</button>
+        <button class="mini-button" type="button" @click="emit('close')">
+          {{ t("update.later") }}
+        </button>
         <button
           class="primary-button"
           type="button"
-          :disabled="busy"
-          @click="emit('download', info.url)"
+          :disabled="installing"
+          @click="emit('install')"
         >
-          {{ busy ? "正在打开…" : "去下载" }}
+          {{
+            installing
+              ? t("update.installing", { n: progress })
+              : t("update.install")
+          }}
         </button>
       </footer>
     </section>

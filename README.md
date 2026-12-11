@@ -28,25 +28,39 @@ cargo run -p plico-cli -- l tests/fixtures/sample.zip
 
 ## 已完成 / 未完成
 
-- 已完成：魔数 + 复合格式探测、全格式读取（含 RAR / RAR5）、流式解压与进度/取消、挑条目解压、校验、7 种写入格式、zip AES-256 与 7z 加密、加密头 7z 读取、分页列表、排序筛选、目录树折叠、文本（带轻量语法高亮）/图片（可缩放平移）/PDF 预览、多窗口、Finder 风界面。
-- 未完成：i18n（目前只有中文）、偏好设置面板、`tauri-plugin-updater`、dmg + 官网下载页。见 `docs/dev-plan.md`。
+- 已完成：魔数 + 复合格式探测、全格式读取（含 RAR / RAR5）、流式解压与进度/取消、挑条目解压、校验、7 种写入格式、zip AES-256 与 7z 加密、加密头 7z 读取、分页列表、排序筛选、目录树折叠、文本（带轻量语法高亮）/图片（可缩放平移）/PDF 预览、多窗口、中英双语、偏好设置面板、应用内自动更新、dmg 分发、Finder 风界面。
+- 未完成：签名公证（要 Apple Developer ID，当前 ad-hoc 签名）、Intel Mac 构建、Windows 版本。见 `docs/dev-plan.md`。
 
-## 检查更新
+## 更新与发版
 
-首页底部有版本号与「检查更新」。实现走两条源：先问 Gitee 的最新 Release（`releases/latest` 的 `tag_name` / `body` / `html_url`），拿不到再读仓库根目录的 `version.json`。两条都失败才报错。只有真的比当前版本新时才弹卡片，已是最新走提示条。
+「检查更新」走两条源，谁先给答案用谁：
 
-发新版的顺序：
+1. **`latest.json` + `tauri-plugin-updater`**（能直接装）：仓库根的 `latest.json` 通过 Gitee raw 提供，里面是版本号、说明、`darwin-aarch64` 的下载地址和 minisign 签名。插件校验签名、解包、替换 app、重启，全程不用打开浏览器。
+2. **Gitee Release API**（只能看说明）：`releases/latest` 的 `tag_name` / `body` / `html_url`；再退一步读仓库根 `version.json`。这条在 `latest.json` 落后或插件不可用时兜底。
 
-1. 三处版本号一起改：`package.json`、根 `Cargo.toml` 的 `[workspace.package] version`、`src-tauri/tauri.conf.json`。
-2. 改仓库根 `version.json` 的 `version` / `notes` / `publishedAt`（回退源，Release 挂了也能提示）。
-3. 在 Gitee 发 Release，tag 用 `v<版本号>`（带不带 `v` 都认），正文写更新说明，它会显示在卡片里。
+签名密钥不在仓库里：私钥 `~/.config/plico/updater.key`、密码 `~/.config/plico/updater-key.password`（都 0600），公钥写在 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`。**这两个文件丢了就没法再给老版本推更新**，要么备份，要么换密钥后让用户手动重装一次。
+
+发版一条命令：
+
+```bash
+scripts/release.sh
+```
+
+它会：打包 app → 注入访达扩展并重签 → 用成品 app 打 dmg → 重打 `.app.tar.gz` 并签名 → 生成 `latest.json` → 在 Gitee 建 Release 并上传 dmg / tar.gz → 提交并推送 `latest.json`、`version.json`。
+
+发版前记得改三处版本号（`package.json`、根 `Cargo.toml` 的 `[workspace.package] version`、`src-tauri/tauri.conf.json`）与 `version.json` 的说明。
+
+两个坑已经踩过：
+
+- **dmg 必须用 `scripts/package-dmg.sh` 打**，不能用 `tauri build --bundles dmg`：后者打 dmg 时用的还是注入扩展之前的 app，装到机器上右键菜单会缺项。
+- **`tar` 要带 `COPYFILE_DISABLE=1 --no-mac-metadata`**：否则 bsdtar 会把扩展属性写成归档里的 `._Plico.app`，更新器解包时直接报 `failed to unpack`。
 ## 第三方组件
 
 **7-Zip 23.01（`7zz`，universal 二进制，5.4MB）** — 用于 7z 的加密写入与 RAR / RAR5 的读取，其余格式全走 Rust 实现。许可为 LGPL-2.1（大部分代码）+ 带 unRAR 限制的 LGPL（少量代码）+ BSD 3-clause，官方许可文本随包放在 `Contents/Resources/binaries/7zz-License.txt`，LGPL-2.1 全文放在同目录 `LGPL-2.1.txt`。源码可从 <https://www.7-zip.org/a/7z2301-src.7z> 取得；需要替换 7-Zip 版本时，换 `src-tauri/binaries/` 下的 `7zz` 与两份许可文本即可，`scripts/build-finder-sync.sh` 会重签内层二进制。
 
 两条限制需要一直遵守：unRAR 源码不能用来重建 RAR 压缩算法（所以 Plico 只读 RAR，不提供 RAR 写入）；改动了 7-Zip 的话不能以 7-Zip 之名继续分发。Plico 只用子进程调用 `7zz`，没有链接它的代码，主体仍是 MIT/Apache 双许可。
 
-体积上，`7zz` 占 app 体积的三分之一（成品约 16MB）。
+体积上，`7zz` 占 app 体积的三分之一（成品约 18MB，压缩后 dmg 约 7.9MB）。
 
 ## CLI 用法（P2 起可用）
 

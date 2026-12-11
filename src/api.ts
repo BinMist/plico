@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { check as updaterCheck } from "@tauri-apps/plugin-updater";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   ArchiveInfo,
@@ -229,9 +230,31 @@ export function historyClear(kind: "opened" | "created"): Promise<void> {
   return invoke<void>("history_clear", { kind });
 }
 
+/**
+ * 真正的更新下载：交给 tauri-plugin-updater。
+ *
+ * 和上面的 `checkUpdate` 分工：`checkUpdate` 走 Gitee Release API 取更新说明与下载页，
+ * 用来显示卡片；这里走固定的 latest.json + minisign 签名，负责下载、替换、重启。
+ */
+export function checkUpdaterUpdate() {
+  return updaterCheck();
+}
+
+export const updaterApi = { checkUpdaterUpdate };
+
 /** 检查更新：先问 Gitee Release，拿不到再读仓库里的 version.json。 */
 export function checkUpdate(): Promise<UpdateInfo> {
   return invoke<UpdateInfo>("check_update");
+}
+
+/** 读偏好设置（后端 JSON，缺失字段由后端补默认值）。 */
+export function prefsGet(): Promise<import("./stores/prefs").Prefs> {
+  return invoke("prefs_get");
+}
+
+/** 写偏好设置；返回回收过越界值的结果。 */
+export function prefsSet(prefs: import("./stores/prefs").Prefs): Promise<import("./stores/prefs").Prefs> {
+  return invoke("prefs_set", { prefs });
 }
 
 /** 新开一个窗口；带 `path` 时新窗口直接打开它。 */

@@ -1,0 +1,200 @@
+//! 用户偏好：一份 JSON，落在 app data 目录（`~/Library/Application Support/app.plico.desktop/prefs.json`）。
+//!
+//! 只存“下次启动还该生效”的东西；窗口尺寸、当前筛选这类会话态不进这里。
+//! 字段全部带默认值：文件缺字段、写坏了、甚至不存在，都退回默认盘，不让设置项把启动拖死。
+
+use std::sync::RwLock;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Prefs {
+    /// `system` / `zh` / `en`
+    pub locale: String,
+    /// `rename` / `skip` / `overwrite`
+    pub conflict: String,
+    /// 压缩面板的默认格式
+    pub default_format: String,
+    /// 压缩时默认跳过 .DS_Store / ._*
+    pub exclude_mac: bool,
+    /// 压缩完默认回读校验
+    pub verify: bool,
+    /// 解压完成后在访达里定位目标目录
+    pub reveal_after_extract: bool,
+    /// 启动时自动检查更新
+    pub auto_check_update: bool,
+    /// 拖拽临时目录保留天数，0 表示不清理
+    pub temp_keep_days: u32,
+    /// 列表里是否显示条目所在的路径
+    pub show_path_hint: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            locale: "system".to_string(),
+            conflict: "rename".to_string(),
+            default_format: "zip".to_string(),
+            exclude_mac: true,
+            verify: false,
+            reveal_after_extract: false,
+            auto_check_update: true,
+            temp_keep_days: 1,
+            show_path_hint: true,
+        }
+    }
+}
+
+impl Prefs {
+    /// 把越界的取值收回来：设置文件是可以手改的，别让一个错值把行为带跑。
+    fn sanitize(mut self) -> Self {
+        if !matches!(self.locale.as_str(), "system" | "zh" | "en") {
+            self.locale = "system".to_string();
+        }
+        if !matches!(self.conflict.as_str(), "rename" | "skip" | "overwrite") {
+            self.conflict = "rename".to_string();
+        }
+        if !matches!(
+            self.default_format.as_str(),
+            "zip" | "7z" | "tar" | "tar.gz" | "tar.bz2" | "tar.xz" | "tar.zst"
+        ) {
+            self.default_format = "zip".to_string();
+        }
+        // 上限 365 天，防止手写成天文数字把清理逻辑绕过去
+        self.temp_keep_days = self.temp_keep_days.min(365);
+        self
+    }
+}
+
+/// 当前生效的语言，只留 `zh` / `en` 两种。
+///
+/// Rust 侧要发提示（Finder 服务干完活、`plico://` 解压完成）时也用它，
+/// 所以放一个进程级缓存，`prefs_set` 时同步刷新。
+static LOCALE: RwLock<Option<String>> = RwLock::new(None);
+
+fn path_of(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|dir| dir.join("prefs.json"))
+}
+
+pub fn load(app: &AppHandle) -> Prefs {
+    let Some(path) = path_of(app) else {
+        return Prefs::default();
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str::<Prefs>(&text)
+            .unwrap_or_default()
+            .sanitize(),
+        Err(_) => Prefs::default(),
+    }
+}
+
+pub fn save(app: &AppHandle, prefs: &Prefs) -> Result<Prefs, String> {
+    let prefs = prefs.clone().sanitize();
+    let path = path_of(app).ok_or_else(|| "找不到偏好设置目录".to_string())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(&prefs).map_err(|err| err.to_string())?;
+    std::fs::write(&path, text).map_err(|err| err.to_string())?;
+    set_locale(resolve(&prefs.locale).to_string());
+    Ok(prefs)
+}
+
+/// `system` 按 macOS 的 `AppleLocale` 判定，认不出的一律落到英文。
+fn system_locale() -> String {
+    let raw = std::process::Command::new("defaults")
+        .args(["read", "-g", "AppleLocale"])
+        .output()
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default();
+    if raw.starts_with("zh") {
+        "zh".to_string()
+    } else if raw.is_empty() {
+        // defaults 读不到时看环境变量，再不行按中文（项目主要用户是中文）
+        let lang = std::env::var("LANG").unwrap_or_default();
+        if lang.starts_with("en") {
+            "en".to_string()
+        } else {
+            "zh".to_string()
+        }
+    } else {
+        "en".to_string()
+    }
+}
+
+pub fn resolve(locale: &str) -> &'static str {
+    match locale {
+        "zh" => "zh",
+        "en" => "en",
+        _ => {
+            if system_locale() == "zh" {
+                "zh"
+            } else {
+                "en"
+            }
+        }
+    }
+}
+
+pub fn set_locale(value: String) {
+    if let Ok(mut slot) = LOCALE.write() {
+        *slot = Some(value);
+    }
+}
+
+/// 取当前语言；还没初始化时按偏好文件现算一次。
+pub fn locale(app: &AppHandle) -> String {
+    if let Ok(slot) = LOCALE.read() {
+        if let Some(value) = slot.as_ref() {
+            return value.clone();
+        }
+    }
+    let value = resolve(&load(app).locale).to_string();
+    set_locale(value.clone());
+    value
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_sane() {
+        let prefs = Prefs::default();
+        assert_eq!(prefs.locale, "system");
+        assert_eq!(prefs.conflict, "rename");
+        assert_eq!(prefs.temp_keep_days, 1);
+    }
+
+    #[test]
+    fn bad_values_fall_back() {
+        let prefs = Prefs {
+            locale: "fr".to_string(),
+            conflict: "merge".to_string(),
+            default_format: "rar".to_string(),
+            temp_keep_days: 99_999,
+            ..Prefs::default()
+        }
+        .sanitize();
+        assert_eq!(prefs.locale, "system");
+        assert_eq!(prefs.conflict, "rename");
+        assert_eq!(prefs.default_format, "zip");
+        assert_eq!(prefs.temp_keep_days, 365);
+    }
+
+    /// 老版本写下的 prefs.json 少了新字段也必须能读，缺的走默认值。
+    #[test]
+    fn missing_fields_use_defaults() {
+        let prefs: Prefs = serde_json::from_str(r#"{"locale":"en"}"#).unwrap();
+        assert_eq!(prefs.locale, "en");
+        assert_eq!(prefs.conflict, "rename");
+        assert!(prefs.exclude_mac);
+    }
+}

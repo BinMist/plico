@@ -1,0 +1,11 @@
+{
+  "version": "0.2.0",
+  "notes": "P5：中英双语（可在设置里切）、偏好设置面板（⌘,）、解压冲突策略 / 解压后定位 / 拖拽临时文件保留天数等可调、应用内自动更新（下载并安装后重启）、dmg 安装包与官网下载页；预览语法高亮、多窗口、RAR 读取一并上线。",
+  "pub_date": "2026-12-12T00:45:00Z",
+  "platforms": {
+    "darwin-aarch64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbUNuYUUxcTlnUWV1WTNCS1FBZEhqclU0alRFaGtQK3htdTdRdnl4WjVyMkpPQ2FCV1NlbjlXeDRnVWFPU2Z4MDBva21oVS9Cby9YM3lNaStKYjI4cFF1MnJqWDRNMHdzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDA3NTI0CWZpbGU6UGxpY29fMC4yLjBfYWFyY2g2NC5hcHAudGFyLmd6Cm1RLzFWeEFYc2UrdWlFY1kwYVZUT0JRdGQxbXRvTElub3J5Z2o3OUJBVHpEb3dpZUkrQ0hBcW1hZGpwdHAyVHhJL1BEU29Eb3pxZUVWUDZUajM0SEJnPT0K",
+      "url": "https://gitee.com/binsail/plico/releases/download/v0.2.0/Plico_0.2.0_aarch64.app.tar.gz"
+    }
+  }
+}

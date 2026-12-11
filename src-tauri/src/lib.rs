@@ -13,6 +13,7 @@ use tauri::{Emitter, Manager, State};
 mod services;
 mod urlcmd;
 mod history;
+mod prefs;
 mod update;
 
 /// 带路径启动时暂存的归档路径。
@@ -34,6 +35,18 @@ fn take_pending_open(
         .lock()
         .ok()
         .and_then(|mut slot| slot.remove(window.label()))
+}
+
+/// 读偏好设置。前端启动时取一次，设置面板改了再取。
+#[tauri::command]
+fn prefs_get(app: tauri::AppHandle) -> prefs::Prefs {
+    prefs::load(&app)
+}
+
+/// 写偏好设置。返回回收过越界值的结果，前端以返回值为准刷新界面。
+#[tauri::command]
+fn prefs_set(app: tauri::AppHandle, prefs: prefs::Prefs) -> Result<prefs::Prefs, String> {
+    prefs::save(&app, &prefs)
 }
 
 /// 已打开的归档缓存。
@@ -423,7 +436,7 @@ struct DragItem {
 ///
 /// webview 拖到访达只能给文件 URL，所以必须先把条目落地；同一组条目按
 /// 归档路径 + 条目集合做键，重复拖拽直接命中上次的目录。
-/// 拖拽落地的临时目录按「归档 + 选中组合」累积，启动时清掉超过一天的。
+/// 拖拽落地的临时目录按「归档 + 选中组合」累积，启动时清掉超过保留天数的（默认一天）。
 /// 建目录/解压都会刷新 mtime，所以判断的是最后一次使用时间。
 fn cleanup_drag_cache(max_age: std::time::Duration) {
     let root = std::env::temp_dir().join("plico-drag");
@@ -718,6 +731,7 @@ fn create_archive(
 /// 启动解压任务，立刻返回 job_id；进度与结果通过事件回推。
 #[tauri::command]
 fn extract_archive(
+    app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     jobs: State<'_, Jobs>,
     path: String,
@@ -773,6 +787,13 @@ fn extract_archive(
 
         match result {
             Ok(report) => {
+                // 解压完顺手在访达里定位目标目录：偏好在设置里，默认关
+                if prefs::load(&app).reveal_after_extract {
+                    let _ = std::process::Command::new("open")
+                        .arg("-R")
+                        .arg(&dest)
+                        .spawn();
+                }
                 let _ = window.emit(
                     "job://done",
                     JobDone {
@@ -881,6 +902,8 @@ async fn check_update(app: tauri::AppHandle) -> Result<update::UpdateInfo, Strin
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(PendingOpen::default())
         .manage(Jobs::default())
         .manage(ArchiveCache::default())
@@ -888,8 +911,15 @@ pub fn run() {
             // Finder「服务」菜单的两个入口：解压到此处 / 压缩为 zip
             #[cfg(target_os = "macos")]
             services::install(app.handle());
-            // 清临时拖拽目录不阻塞窗口出现，丢到后台线程
-            std::thread::spawn(|| cleanup_drag_cache(std::time::Duration::from_secs(24 * 60 * 60)));
+            // 语言要先定下来：Rust 侧发提示时也要按它选词
+            prefs::set_locale(prefs::resolve(&prefs::load(app.handle()).locale).to_string());
+            // 清临时拖拽目录不阻塞窗口出现，丢到后台线程；保留天数由偏好决定
+            let keep_days = prefs::load(app.handle()).temp_keep_days;
+            if keep_days > 0 {
+                std::thread::spawn(move || {
+                    cleanup_drag_cache(std::time::Duration::from_secs(u64::from(keep_days) * 86_400))
+                });
+            }
             if let Some(path) = std::env::args().skip(1).find(|arg| !arg.starts_with('-')) {
                 if let Some(state) = app.try_state::<PendingOpen>() {
                     if let Ok(mut slot) = state.0.lock() {
@@ -916,6 +946,8 @@ pub fn run() {
             history_list,
             history_clear,
             new_window,
+            prefs_get,
+            prefs_set,
             check_update,
             open_external_url
         ])

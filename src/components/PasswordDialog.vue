@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from "vue";
+import { t } from "../i18n";
 
 const emit = defineEmits<{ (e: "submit", password: string): void; (e: "close"): void }>();
 
@@ -28,23 +29,25 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 
 <template>
   <div class="backdrop" @click.self="emit('close')">
-    <section class="panel" role="dialog" aria-label="输入密码">
-      <h2 class="title">此归档已加密</h2>
-      <p class="sub">输入密码后即可预览与解压，密码只在本次会话内保留。</p>
+    <section class="panel" role="dialog" :aria-label="t('password.title')">
+      <h2 class="title">{{ t("password.title") }}</h2>
+      <p class="sub">{{ t("password.sub") }}</p>
       <input
         ref="input"
         v-model="value"
         class="input"
         type="password"
-        placeholder="密码"
+        :placeholder="t('password.placeholder')"
         autocomplete="off"
         spellcheck="false"
         @keydown.enter.prevent="submit"
       />
       <footer class="foot">
-        <button class="mini-button" type="button" @click="emit('close')">稍后</button>
+        <button class="mini-button" type="button" @click="emit('close')">
+          {{ t("password.later") }}
+        </button>
         <button class="primary-button" type="button" :disabled="!value" @click="submit">
-          解锁
+          {{ t("password.unlock") }}
         </button>
       </footer>
     </section>

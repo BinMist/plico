@@ -1,0 +1,90 @@
+/**
+ * 偏好设置：Rust 侧存 JSON，这里只做一份前端镜像。
+ *
+ * 改一项就整体回写（文件很小，没必要做增量）；返回值以后端为准，
+ * 后端会把越界的取值收回，前端跟着显示回收后的结果。
+ */
+import { defineStore } from "pinia";
+import { prefsGet, prefsSet } from "../api";
+import { setLocale } from "../i18n";
+import type { LocalePref } from "../i18n";
+
+export type ConflictPolicy = "rename" | "skip" | "overwrite";
+
+export interface Prefs {
+  locale: LocalePref;
+  conflict: ConflictPolicy;
+  defaultFormat: string;
+  excludeMac: boolean;
+  verify: boolean;
+  revealAfterExtract: boolean;
+  autoCheckUpdate: boolean;
+  tempKeepDays: number;
+  showPathHint: boolean;
+}
+
+/** 与 Rust `Prefs::default()` 保持一致：后端读不到文件时用的就是这套 */
+export const DEFAULT_PREFS: Prefs = {
+  locale: "system",
+  conflict: "rename",
+  defaultFormat: "zip",
+  excludeMac: true,
+  verify: false,
+  revealAfterExtract: false,
+  autoCheckUpdate: true,
+  tempKeepDays: 1,
+  showPathHint: true,
+};
+
+interface State extends Prefs {
+  loaded: boolean;
+}
+
+export const usePrefsStore = defineStore("prefs", {
+  state: (): State => ({ ...DEFAULT_PREFS, loaded: false }),
+
+  actions: {
+    async load() {
+      try {
+        this.apply(await prefsGet());
+        this.loaded = true;
+      } catch {
+        // 后端还没就绪（比如 dev 里第一次渲染）就先按默认值跑
+        setLocale(this.locale);
+      }
+    },
+
+    apply(prefs: Prefs) {
+      Object.assign(this, prefs);
+      setLocale(prefs.locale);
+    },
+
+    /** 改一个字段并落盘；返回后端确认后的整份设置 */
+    async patch(change: Partial<Prefs>) {
+      Object.assign(this, change);
+      setLocale(this.locale);
+      try {
+        const saved = await prefsSet(this.snapshot());
+        this.apply(saved);
+        return saved;
+      } catch {
+        // 写盘失败不该把界面卡住：内存里的值已经生效，下次改再试
+        return this.snapshot();
+      }
+    },
+
+    snapshot(): Prefs {
+      return {
+        locale: this.locale,
+        conflict: this.conflict,
+        defaultFormat: this.defaultFormat,
+        excludeMac: this.excludeMac,
+        verify: this.verify,
+        revealAfterExtract: this.revealAfterExtract,
+        autoCheckUpdate: this.autoCheckUpdate,
+        tempKeepDays: this.tempKeepDays,
+        showPathHint: this.showPathHint,
+      };
+    },
+  },
+});

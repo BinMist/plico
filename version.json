@@ -1,6 +1,6 @@
 {
-  "version": "0.1.0",
-  "notes": "首个公开版本：读取 zip / 7z / tar 家族 / gz / bz2 / xz / zst，写入同样 7 种格式（zip 与 7z 支持加密），Finder 同步扩展、拖拽导出、CLI 与 GUI 同源。",
+  "version": "0.2.0",
+  "notes": "P5：中英双语（可在设置里切）、偏好设置面板（⌘,）、解压冲突策略 / 解压后定位 / 拖拽临时文件保留天数等可调、应用内自动更新（下载并安装后重启）、dmg 安装包与官网下载页；预览语法高亮、多窗口、RAR 读取一并上线。",
   "url": "https://gitee.com/binsail/plico/releases",
-  "publishedAt": "2026-12-11"
+  "publishedAt": "2026-12-12"
 }

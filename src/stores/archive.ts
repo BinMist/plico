@@ -1,8 +1,11 @@
 import { defineStore } from "pinia";
 import { listen } from "@tauri-apps/api/event";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { getVersion } from "@tauri-apps/api/app";
 import type { CreateFormat, CreateOptions } from "../api";
 import {
   cancelJob,
+  checkUpdaterUpdate,
   checkUpdate as checkUpdateRequest,
   createArchive,
   extractArchive,
@@ -16,6 +19,8 @@ import {
 import type { History } from "../api";
 import type { ArchiveInfo, Entry, SortField, UpdateInfo } from "../types";
 import { highlight, langOf } from "../highlight";
+import { t } from "../i18n";
+import { usePrefsStore } from "./prefs";
 
 interface JobState {
   id: string;
@@ -90,6 +95,10 @@ interface State {
   /** 有新版本时填充，非 null 就弹更新卡片 */
   update: UpdateInfo | null;
   updateChecking: boolean;
+  /** 更新包下载中 */
+  updateInstalling: boolean;
+  /** 下载进度 0–100 */
+  updateProgress: number;
 }
 
 interface ProgressPayload {
@@ -161,6 +170,8 @@ export const useArchiveStore = defineStore("archive", {
     notice: null,
     update: null,
     updateChecking: false,
+    updateInstalling: false,
+    updateProgress: 0,
   }),
 
   getters: {
@@ -461,7 +472,8 @@ export const useArchiveStore = defineStore("archive", {
         const id = await extractArchive(
           this.path,
           dest,
-          "rename",
+          // 冲突策略来自设置面板，默认「保留两者」
+          usePrefsStore().conflict,
           only,
           this.password ?? undefined,
         );
@@ -546,18 +558,77 @@ export const useArchiveStore = defineStore("archive", {
     },
 
       /** 检查更新：只在真有新版时弹卡片，最新/出错都走提示条。 */
+    /**
+     * 检查更新：先问 latest.json（能直接装），问不到再退回 Gitee Release（只能看说明）。
+     *
+     * 两条路都要，是因为 latest.json 是我们自己发的静态文件，可能落后于 Release；
+     * 反过来 Release API 有限流，不能当唯一入口。
+     */
     async checkUpdate() {
       if (this.updateChecking) return;
       this.updateChecking = true;
       this.error = null;
       try {
+        const current = await getVersion();
+        const installable = await checkUpdaterUpdate().catch(() => null);
+        if (installable) {
+          this.update = {
+            current,
+            latest: installable.version,
+            notes: installable.body ?? "",
+            hasUpdate: true,
+            publishedAt: new Date().toISOString(),
+            url: "https://gitee.com/binsail/plico/releases/latest",
+          };
+          return;
+        }
         const info = await checkUpdateRequest();
         if (info.hasUpdate) this.update = info;
-        else this.notice = `已是最新版本 ${info.current}`;
+        else this.notice = t("app.notice.upToDate", { version: info.current });
       } catch (err) {
         this.error = err instanceof Error ? err.message : String(err);
       } finally {
         this.updateChecking = false;
+      }
+    },
+
+    /**
+     * 应用内更新：latest.json + 签名校验，下载完直接替换 app 并重启。
+     *
+     * 和 checkUpdate 是两条路：这条拿不到更新（比如 latest.json 还没发）就退回提示，
+     * 不报错——用户点的是「下载并安装」，没有就是没有。
+     */
+    async installUpdate() {
+      if (this.updateInstalling) return;
+      this.updateInstalling = true;
+      this.updateProgress = 0;
+      try {
+        const update = await checkUpdaterUpdate();
+        if (!update) {
+          const current = this.update?.current ?? "";
+          this.update = null;
+          this.notice = t("app.notice.upToDate", { version: current });
+          return;
+        }
+        let total = 0;
+        let done = 0;
+        await update.downloadAndInstall((event) => {
+          if (event.event === "Started") {
+            total = event.data.contentLength ?? 0;
+          } else if (event.event === "Progress") {
+            done += event.data.chunkLength;
+            this.updateProgress = total ? Math.min(99, Math.round((done / total) * 100)) : 0;
+          } else if (event.event === "Finished") {
+            this.updateProgress = 100;
+          }
+        });
+        await relaunch();
+      } catch (err) {
+        this.error = t("update.failed", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        this.updateInstalling = false;
       }
     },
 
@@ -592,27 +663,27 @@ export const useArchiveStore = defineStore("archive", {
         this.jobDest = null;
 
         if (kind === "create") {
-          const name = dest ? (dest.split("/").pop() ?? dest) : "归档";
+          const name = dest ? (dest.split("/").pop() ?? dest) : t("create.defaultName");
           const volumes = event.payload.parts ?? 0;
           const outputs = event.payload.outputs ?? [];
           const deleted = event.payload.deleted ?? 0;
           const parts = [
             outputs.length > 1
-              ? `已创建 ${outputs.length} 个归档，共 ${files} 个文件`
+              ? t("app.job.createdEach", { n: outputs.length, count: files })
               : volumes > 1
-                ? `已创建 ${name} 等 ${volumes} 个分卷，共 ${files} 个文件`
-                : `已创建 ${name}，含 ${files} 个文件`,
+                ? t("app.job.createdSplit", { name, n: volumes, count: files })
+                : t("app.job.created", { name, n: files }),
           ];
-          if (skipped) parts.push(`跳过 ${skipped} 个符号链接`);
-          if (deleted) parts.push(`已删除 ${deleted} 个源`);
+          if (skipped) parts.push(t("app.job.symlinks", { n: skipped }));
+          if (deleted) parts.push(t("app.job.deleted", { n: deleted }));
           this.notice = parts.join("，");
           if (dest) void this.open(dest);
           return;
         }
 
-        const parts = [`已解压 ${files} 个文件`];
-        if (skipped) parts.push(`跳过 ${skipped}`);
-        if (unsafeEntries) parts.push(`拦截 ${unsafeEntries} 个不安全条目`);
+        const parts = [t("app.job.extracted", { n: files })];
+        if (skipped) parts.push(t("app.job.skipped", { n: skipped }));
+        if (unsafeEntries) parts.push(t("app.job.unsafe", { n: unsafeEntries }));
         this.notice = parts.join("，");
       });
 

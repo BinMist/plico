@@ -25,7 +25,7 @@ class FinderSync: FIFinderSync {
         // 监视整块磁盘：桌面、下载、外接盘都能命中，比逐个目录注册省事
         FIFinderSyncController.default().directoryURLs = [URL(fileURLWithPath: "/")]
         if let badge = archiveBadge {
-            FIFinderSyncController.default().setBadgeImage(badge, label: "归档", forBadgeIdentifier: "archive")
+            FIFinderSyncController.default().setBadgeImage(badge, label: L("badge"), forBadgeIdentifier: "archive")
         }
         NSLog("PlicoFinderSync: ready")
     }
@@ -40,15 +40,34 @@ class FinderSync: FIFinderSync {
         let tag = ObjectIdentifier(menu).hashValue
 
         if let archive = singleArchive(in: items) {
-            add(menu, "用 Plico 解压到此处", action: .extractHere, tag: tag, argument: archive)
+            add(menu, L("extractHere"), action: .extractHere, tag: tag, argument: archive)
         }
         if items.count == 1, let folder = singleFolder(in: items) {
-            add(menu, "用 Plico 压缩此文件夹", action: .compress, tag: tag, argument: folder)
+            add(menu, L("compressFolder"), action: .compress, tag: tag, argument: folder)
         } else if items.count > 1 {
-            add(menu, "用 Plico 压缩为 zip（\(items.count) 项）", action: .compress, tag: tag)
+            add(menu, String(format: L("compressMany"), items.count), action: .compress, tag: tag)
         }
-        add(menu, "在 Plico 中打开", action: .openInPlico, tag: tag)
+        add(menu, L("openInPlico"), action: .openInPlico, tag: tag)
         return menu
+    }
+
+    /// 菜单标题跟系统语言走：扩展跑在沙箱里读不到主 app 的偏好文件，
+    /// 而 Finder 菜单本来就该跟系统走，不跟 app 内的语言设置走。
+    private func L(_ key: String) -> String {
+        let zh = Locale.preferredLanguages.first?.hasPrefix("zh") ?? false
+        switch (key, zh) {
+        case ("badge", true): return "归档"
+        case ("badge", false): return "Archive"
+        case ("extractHere", true): return "用 Plico 解压到此处"
+        case ("extractHere", false): return "Extract Here with Plico"
+        case ("compressFolder", true): return "用 Plico 压缩此文件夹"
+        case ("compressFolder", false): return "Compress This Folder with Plico"
+        case ("compressMany", true): return "用 Plico 压缩为 zip（%d 项）"
+        case ("compressMany", false): return "Compress %d Items to Zip with Plico"
+        case ("openInPlico", true): return "在 Plico 中打开"
+        case ("openInPlico", false): return "Open in Plico"
+        default: return key
+        }
     }
 
     private func add(_ menu: NSMenu, _ title: String, action: Action, tag: Int, argument: Any? = nil) {

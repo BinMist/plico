@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Plico",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "app.plico.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -54,6 +54,18 @@
       "binaries/7zz",
       "binaries/7zz-License.txt",
       "binaries/LGPL-2.1.txt"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://gitee.com/binsail/plico/raw/main/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQxNjBBRkQ2ODQ3NjBBRTYKUldUbUNuYUUxcTlnUVc5UncyenBVVjNjb1RSZWNMSmZLVzhUSnN2QVFNMHp3Y2kwTHZRdjJOZGcK",
+      "windows": {
+        "installMode": "quiet"
+      }
+    }
   }
 }

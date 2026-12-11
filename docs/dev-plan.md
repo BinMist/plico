@@ -457,3 +457,23 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
   - `PendingOpen` 也按 label 存，新窗口带路径打开时只有它自己能取走。
   - `job://` 事件从 `app.emit`（广播）改成 `window.emit`：否则一个窗口压缩，两个窗口一起弹进度。Finder 那边（`urlcmd`）改为投给当前聚焦窗口，找不到再回落到 `main`。
   - 回归测试 `view_cache_is_per_window`：main 与 win-1 各算各的，中间来回切不串。
+
+**P5 全量（2026-12-12）**
+
+- **偏好设置**：`src-tauri/src/prefs.rs` 一个 JSON（`~/Library/Application Support/app.plico.desktop/prefs.json`），九个字段全带默认值、`#[serde(default)]`，所以老版本写下的文件加字段也能读。写入前 `sanitize()` 收边界值（语言只认 system/zh/en、冲突策略三选一、格式七选一、保留天数 0–365），手改文件改坏了也不会把行为带跑。
+  - 设置面板跟压缩面板一样是 sheet（`⌘,` 或工具栏「设置…」），改一项立刻落盘、没有保存按钮；面板宽度 `min(380px, 100vw - 24px)`，340 的主窗口里也不会溢出。
+  - 真正接进逻辑的九项：语言、启动查更新、列表路径提示、冲突策略（`extractTo` 用它，不再写死 rename）、解压后访达定位、默认压缩格式、默认排除 Mac 元数据、默认校验、拖拽临时目录保留天数（0 表示不清理）。
+- **中英双语**：`src/i18n.ts` 自己写 `t()`（约 30 行），不引 vue-i18n——两种语言、百来个键，多一个依赖不值。`locale` 是 ref，模板里 `t()` 读了它所以切语言会重渲染。语言偏好支持「跟随系统」，按 `navigator.language` 判。
+  - 后端提示也要按语言发：`prefs::locale()` 在 setup 时定一次、`prefs_set` 时刷新，`services.rs` 的 Finder 服务结果与 `urlcmd.rs` 的 `plico://` 提示都走它。
+  - 引擎错误（`PlicoError` 的 Display）保持中文，CLI 也在用同一份；英文界面下由 `tError()` 按前缀兜住常见几类（密码、损坏、取消、不安全路径…），认不出来的原样显示，不吞错。
+  - 访达扩展跑在沙箱里读不到主 app 的偏好文件，菜单标题按**系统语言**走（`Locale.preferredLanguages`），符合 Finder 菜单的惯例。
+- **应用内自动更新**：`tauri-plugin-updater` + `tauri-plugin-process`。端点 `https://gitee.com/binsail/plico/raw/main/latest.json`，公钥写进 `tauri.conf.json`；私钥与密码放 `~/.config/plico/`（不进仓库）。
+  - 检查更新先问插件（`latest.json`），拿到就弹卡片且能直接装；没拿到再退回 Gitee Release API（只能看说明）。两路都失败才报错。
+  - 安装流程：下载 → 验 minisign 签名 → 解包到临时目录 → 替换 app → `relaunch()`。失败把错误写进提示条，不吞。
+- **dmg 与官网**：`scripts/package-dmg.sh` 用 Tauri 生成的 `bundle_dmg.sh`，源换成注入扩展之后的成品 app（`tauri build --bundles dmg` 打的是注入前的包，右键菜单会缺项）。官网 `site/index.html` 单文件、无外链资源，含下载、格式表、安装与 Gatekeeper 放行说明、CLI 用法。
+- **发版脚本** `scripts/release.sh`：打包 → 注入扩展重签 → 打 dmg → 重打 `.app.tar.gz` 并签名 → 生成 `latest.json` → 建 Gitee Release 传两个产物 → 提交推送。
+- **本轮踩到的坑**：
+  - 全局 `.row` 是绝对定位的列表行样式，设置面板用了同名 class 直接重叠成一团；改成 `pref-row` 前缀。教训：全局样式里的通用名词（row/section/item）在 scoped 组件里要加前缀。
+  - `tar` 打 app 会带出 `._Plico.app`（扩展属性的 AppleDouble），Tauri 更新器解包直接报 `failed to unpack ._Plico.app`；必须 `COPYFILE_DISABLE=1 tar --no-mac-metadata`。
+  - 更新端点强制 https，本地用 http 调试要开 `dangerousInsecureTransportProtocol`（只在测试配置里开）。
+  - 更新是一次替换整个 bundle：验证方法是往旧包里塞一个 `INSTALL_MARKER`，装完标记消失、进程 PID 变化，才算真的换掉了。
