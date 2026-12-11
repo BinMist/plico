@@ -1,0 +1,6 @@
+{
+  "version": "0.1.0",
+  "notes": "首个公开版本：读取 zip / 7z / tar 家族 / gz / bz2 / xz / zst，写入同样 7 种格式（zip 与 7z 支持加密），Finder 同步扩展、拖拽导出、CLI 与 GUI 同源。",
+  "url": "https://gitee.com/binsail/plico/releases",
+  "publishedAt": "2026-12-11"
+}

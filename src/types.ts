@@ -89,3 +89,13 @@ export function relativeTime(seconds: number): string {
   }
   return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`;
 }
+
+/** 检查更新的结果，字段与 Rust 侧 UpdateInfo 对齐。 */
+export interface UpdateInfo {
+  current: string;
+  latest: string;
+  hasUpdate: boolean;
+  url: string;
+  notes: string;
+  publishedAt: string;
+}

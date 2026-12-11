@@ -7,6 +7,7 @@ import type {
   EntryPreview,
   Neighbor,
   SortField,
+  UpdateInfo,
 } from "./types";
 
 export async function pickArchive(): Promise<string | null> {
@@ -219,4 +220,14 @@ export function openEntryExternally(
 
 export function historyClear(kind: "opened" | "created"): Promise<void> {
   return invoke<void>("history_clear", { kind });
+}
+
+/** 检查更新：先问 Gitee Release，拿不到再读仓库里的 version.json。 */
+export function checkUpdate(): Promise<UpdateInfo> {
+  return invoke<UpdateInfo>("check_update");
+}
+
+/** 用系统默认浏览器打开 http(s) 链接。 */
+export function openExternalUrl(url: string): Promise<void> {
+  return invoke<void>("open_external_url", { url });
 }

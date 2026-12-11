@@ -3,16 +3,18 @@ import { listen } from "@tauri-apps/api/event";
 import type { CreateFormat, CreateOptions } from "../api";
 import {
   cancelJob,
+  checkUpdate as checkUpdateRequest,
   createArchive,
   extractArchive,
   historyClear,
   historyList,
   listArchive,
+  openExternalUrl,
   readArchiveInfo,
   readEntry,
 } from "../api";
 import type { History } from "../api";
-import type { ArchiveInfo, Entry, SortField } from "../types";
+import type { ArchiveInfo, Entry, SortField, UpdateInfo } from "../types";
 
 interface JobState {
   id: string;
@@ -82,6 +84,9 @@ interface State {
   /** 压缩任务的目标文件，完成后自动打开 */
   jobDest: string | null;
   notice: string | null;
+  /** 有新版本时填充，非 null 就弹更新卡片 */
+  update: UpdateInfo | null;
+  updateChecking: boolean;
 }
 
 interface ProgressPayload {
@@ -151,6 +156,8 @@ export const useArchiveStore = defineStore("archive", {
     needPassword: false,
     jobDest: null,
     notice: null,
+    update: null,
+    updateChecking: false,
   }),
 
   getters: {
@@ -507,7 +514,32 @@ export const useArchiveStore = defineStore("archive", {
       this.needPassword = true;
     },
 
-    async cancel() {
+      /** 检查更新：只在真有新版时弹卡片，最新/出错都走提示条。 */
+    async checkUpdate() {
+      if (this.updateChecking) return;
+      this.updateChecking = true;
+      this.error = null;
+      try {
+        const info = await checkUpdateRequest();
+        if (info.hasUpdate) this.update = info;
+        else this.notice = `已是最新版本 ${info.current}`;
+      } catch (err) {
+        this.error = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.updateChecking = false;
+      }
+    },
+
+    async openUpdatePage(url: string) {
+      try {
+        await openExternalUrl(url);
+        this.update = null;
+      } catch (err) {
+        this.error = err instanceof Error ? err.message : String(err);
+      }
+    },
+
+  async cancel() {
       if (!this.job) return;
       await cancelJob(this.job.id);
     },

@@ -13,6 +13,7 @@ use tauri::{Emitter, Manager, State};
 mod services;
 mod urlcmd;
 mod history;
+mod update;
 
 /// 带路径启动时暂存的归档路径。
 ///
@@ -767,6 +768,29 @@ fn cancel_job(jobs: State<'_, Jobs>, job_id: String) -> bool {
     false
 }
 
+/// 用系统浏览器打开链接。只放行 http(s)，免得被拼进 file:// 之类的路径。
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("只能打开 http(s) 链接".to_string());
+    }
+    std::process::Command::new("open")
+        .arg(trimmed)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("打开链接失败：{error}"))
+}
+
+/// 检查更新：网络请求放到阻塞线程里，别卡住 UI。
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle) -> Result<update::UpdateInfo, String> {
+    let current = app.package_info().version.to_string();
+    tauri::async_runtime::spawn_blocking(move || update::check(&current))
+        .await
+        .map_err(|error| format!("检查更新失败：{error}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -804,7 +828,9 @@ pub fn run() {
             resolve_archive_path,
             cancel_job,
             history_list,
-            history_clear
+            history_clear,
+            check_update,
+            open_external_url
         ])
         .build(tauri::generate_context!())
         .expect("启动 Plico 失败");

@@ -5,6 +5,7 @@
  * 拖进来就压——Keka 没有「开始」按钮，这里也不加。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { getVersion } from "@tauri-apps/api/app";
 import { homeDir, join } from "@tauri-apps/api/path";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useArchiveStore } from "../stores/archive";
@@ -12,6 +13,12 @@ import { FORMATS, stemOf } from "../formats";
 import type { CreateFormatValue } from "../formats";
 
 const store = useArchiveStore();
+
+/** 版本号由 Tauri 从 tauri.conf.json 读，和 Release 里的 tag 对得上 */
+const version = ref("");
+void getVersion().then((value) => {
+  version.value = value;
+});
 
 const format = ref<CreateFormatValue>("zip");
 const menuOpen = ref(false);
@@ -169,6 +176,18 @@ defineExpose({ accept, setDragging });
       <p v-if="deleteSource" class="home-warn">原文件会被删除，且无法撤销</p>
     </div>
 
+    <footer class="home-foot">
+      <span class="version">Plico {{ version }}</span>
+      <button
+        class="update-link"
+        type="button"
+        :disabled="store.updateChecking"
+        @click="store.checkUpdate()"
+      >
+        {{ store.updateChecking ? "检查中…" : "检查更新" }}
+      </button>
+    </footer>
+
     <Teleport to="body">
       <div v-if="menuOpen" class="format-menu" :style="menuStyle">
         <button
@@ -198,6 +217,43 @@ defineExpose({ accept, setDragging });
 </template>
 
 <style scoped>
+.home-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px 2px;
+  font-size: 10px;
+  color: var(--text-tertiary, rgba(0, 0, 0, 0.38));
+}
+
+.update-link {
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: inherit;
+  font-size: 10px;
+  color: inherit;
+  cursor: default;
+}
+
+.update-link:hover:not(:disabled) {
+  color: var(--text-secondary, rgba(0, 0, 0, 0.55));
+}
+
+.update-link:disabled {
+  opacity: 0.5;
+}
+
+@media (prefers-color-scheme: dark) {
+  .home-foot {
+    color: rgba(255, 255, 255, 0.34);
+  }
+
+  .update-link:hover:not(:disabled) {
+    color: rgba(255, 255, 255, 0.55);
+  }
+}
+
 .home {
   height: 100vh;
   display: flex;

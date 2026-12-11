@@ -18,6 +18,7 @@ import {
 import CreateDialog from "./components/CreateDialog.vue";
 import HomeView from "./components/HomeView.vue";
 import PasswordDialog from "./components/PasswordDialog.vue";
+import UpdateDialog from "./components/UpdateDialog.vue";
 import { basename, humanSize, ratio, relativeTime } from "./types";
 import type { DragItem, Entry } from "./types";
 
@@ -1066,6 +1067,14 @@ onUnmounted(() => {
       v-if="store.needPassword && store.path"
       @submit="onPassword"
       @close="store.needPassword = false"
+    />
+
+    <UpdateDialog
+      v-if="store.update"
+      :info="store.update"
+      :busy="false"
+      @download="store.openUpdatePage"
+      @close="store.update = null"
     />
   </div>
 </template>
