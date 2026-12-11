@@ -2,7 +2,9 @@
 
 macOS 归档工具。打开就能看懂压缩包里有什么，挑着解压，拖进去就打包。
 
-当前进度到 P4b：读取覆盖 zip / 7z / tar 家族 / gz / bz2 / xz / zst，写入覆盖 zip（含 AES-256 加密）/ 7z（含加密）/ tar / tar.gz / tar.bz2 / tar.xz / tar.zst，以及单文件流 gz / bz2 / xz / zst，能浏览、筛选、排序、预览并挑着解压（多选后工具栏出现「解压所选」），右键菜单里有预览、解压所选、复制路径、在访达中显示，列表里的条目可以直接拖到访达或其它应用里导出（拖拽用的临时目录在启动时自动清掉一天前的）。CLI 与 GUI 共用同一套引擎。装了 Plico 的访达扩展后，右键归档直接「用 Plico 解压到此处」、右键文件夹「用 Plico 压缩为 zip」，归档还会带个小角标。
+当前进度到 P5：界面中英双语（跟随系统，可在设置里锁定），`⌘,` 打开设置面板（语言、同名文件策略、默认压缩格式、默认排除 Mac 资源文件、默认校验、解压后在访达中显示、启动时检查更新、拖拽临时文件保留天数、列表显示条目路径，设置写在本机 `prefs.json` 立即生效），应用内检查更新并直接下载安装（`tauri-plugin-updater` + minisign 签名，源是 Gitee 上的 `latest.json`，失败回落 Gitee Release API），分发用 `scripts/package-dmg.sh` 打出带访达扩展的 dmg、`scripts/release.sh` 一条命令发版，官网下载页在 `site/index.html`。
+
+读取覆盖 zip / 7z / tar 家族 / gz / bz2 / xz / zst，写入覆盖 zip（含 AES-256 加密）/ 7z（含加密）/ tar / tar.gz / tar.bz2 / tar.xz / tar.zst，以及单文件流 gz / bz2 / xz / zst，能浏览、筛选、排序、预览并挑着解压（多选后工具栏出现「解压所选」），右键菜单里有预览、解压所选、复制路径、在访达中显示，列表里的条目可以直接拖到访达或其它应用里导出（拖拽用的临时目录在启动时自动清掉一天前的）。CLI 与 GUI 共用同一套引擎。装了 Plico 的访达扩展后，右键归档直接「用 Plico 解压到此处」、右键文件夹「用 Plico 压缩为 zip」，归档还会带个小角标。
 
 ## 结构
 
@@ -54,6 +56,17 @@ scripts/release.sh
 
 - **dmg 必须用 `scripts/package-dmg.sh` 打**，不能用 `tauri build --bundles dmg`：后者打 dmg 时用的还是注入扩展之前的 app，装到机器上右键菜单会缺项。
 - **`tar` 要带 `COPYFILE_DISABLE=1 --no-mac-metadata`**：否则 bsdtar 会把扩展属性写成归档里的 `._Plico.app`，更新器解包时直接报 `failed to unpack`。
+
+## 下载页
+
+`site/index.html` 是单文件自包含的官网下载页（无外链资源），下载按钮指向 Gitee Release 列表。改了之后重新发布：
+
+```bash
+cd site && lark-cli apps +deploy --file-path ./index.html
+```
+
+线上地址：<https://fcn5hiac6s8r.doubao.link/app/app_17kt0yr0j8d>
+
 ## 第三方组件
 
 **7-Zip 23.01（`7zz`，universal 二进制，5.4MB）** — 用于 7z 的加密写入与 RAR / RAR5 的读取，其余格式全走 Rust 实现。许可为 LGPL-2.1（大部分代码）+ 带 unRAR 限制的 LGPL（少量代码）+ BSD 3-clause，官方许可文本随包放在 `Contents/Resources/binaries/7zz-License.txt`，LGPL-2.1 全文放在同目录 `LGPL-2.1.txt`。源码可从 <https://www.7-zip.org/a/7z2301-src.7z> 取得；需要替换 7-Zip 版本时，换 `src-tauri/binaries/` 下的 `7zz` 与两份许可文本即可，`scripts/build-finder-sync.sh` 会重签内层二进制。
