@@ -52,7 +52,8 @@
     },
     "resources": [
       "binaries/7zz",
-      "binaries/7zz-License.txt"
+      "binaries/7zz-License.txt",
+      "binaries/LGPL-2.1.txt"
     ]
   }
 }

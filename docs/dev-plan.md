@@ -425,3 +425,10 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
 - 前端：首页底部一行「Plico x.y.z · 检查更新」，有新版才弹 `UpdateDialog`（说明文字可滚动，Escape 关闭，卡片宽度跟随窄窗收缩）；已是最新或失败都走提示条。
 - 踩过的坑：`UpdateDialog` 一开始挂在 `.window` 里，而首页形态下 `.window` 是 `v-else` 不渲染，于是「有新版」时只闪一条提示、卡片根本不出现。改挂到根级（和 `HomeView` 同级）才通。
 - 临时建了个 `v0.2.0` Release 验证卡片与「去下载」，验完删除，`releases/latest` 回到 `v0.1.0`。
+
+**决策：7-Zip 二进制随包分发（2026-12-11，已确认）**
+
+- 接受 `7zz`（23.01，universal，5.4MB）随 app 分发，换取加密 7z 写入在 Windows/macOS 上行为一致，不必依赖用户自己装 7-Zip。
+- 许可处置：`bundle.resources` 同时带 `7zz-License.txt`（官方原文，含 LGPL 与 unRAR 限制说明）和 `LGPL-2.1.txt`（全文），均落在 `Contents/Resources/binaries/`；README 写明源码获取地址与两条限制（不得用 unRAR 重造 RAR 压缩、改动后不得以 7-Zip 之名分发）。
+- 只用子进程调用，不链接其代码，Plico 主体保持 MIT/Apache 双许可；后续若要换版本，替换 `src-tauri/binaries/` 下文件后重跑 `scripts/build-finder-sync.sh` 重签内层二进制。
+- 代价：成品体积 +5.4MB（约 16MB），启动时首次加密 7z 写入会多一次进程拉起开销。

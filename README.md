@@ -40,6 +40,14 @@ cargo run -p plico-cli -- l tests/fixtures/sample.zip
 1. 三处版本号一起改：`package.json`、根 `Cargo.toml` 的 `[workspace.package] version`、`src-tauri/tauri.conf.json`。
 2. 改仓库根 `version.json` 的 `version` / `notes` / `publishedAt`（回退源，Release 挂了也能提示）。
 3. 在 Gitee 发 Release，tag 用 `v<版本号>`（带不带 `v` 都认），正文写更新说明，它会显示在卡片里。
+## 第三方组件
+
+**7-Zip 23.01（`7zz`，universal 二进制，5.4MB）** — 只用于 7z 的加密写入，其余格式全走 Rust 实现。许可为 LGPL-2.1（大部分代码）+ 带 unRAR 限制的 LGPL（少量代码）+ BSD 3-clause，官方许可文本随包放在 `Contents/Resources/binaries/7zz-License.txt`，LGPL-2.1 全文放在同目录 `LGPL-2.1.txt`。源码可从 <https://www.7-zip.org/a/7z2301-src.7z> 取得；需要替换 7-Zip 版本时，换 `src-tauri/binaries/` 下的 `7zz` 与两份许可文本即可，`scripts/build-finder-sync.sh` 会重签内层二进制。
+
+两条限制需要一直遵守：unRAR 源码不能用来重建 RAR 压缩算法（所以 Plico 不提供 RAR 写入，RAR 读取也还没接）；改动了 7-Zip 的话不能以 7-Zip 之名继续分发。Plico 只用子进程调用 `7zz`，没有链接它的代码，主体仍是 MIT/Apache 双许可。
+
+体积上，`7zz` 占 app 体积的三分之一（成品约 16MB）。
+
 ## CLI 用法（P2 起可用）
 
 ```bash
