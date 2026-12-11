@@ -1,0 +1,25 @@
+[package]
+name = "plico"
+description = "Plico · macOS 归档工具"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+# 与 bin 同名会冲突，按 Tauri 约定加 _lib 后缀
+name = "plico_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+plico-core = { path = "../crates/plico-core" }
+plico-formats = { path = "../crates/plico-formats" }
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.23.1"
+url = "2"

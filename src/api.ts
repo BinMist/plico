@@ -1,0 +1,222 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import type {
+  ArchiveInfo,
+  DragItem,
+  EntryPage,
+  EntryPreview,
+  Neighbor,
+  SortField,
+} from "./types";
+
+export async function pickArchive(): Promise<string | null> {
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    filters: [
+      {
+        name: "归档",
+        extensions: ["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst"],
+      },
+    ],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export function listArchive(
+  path: string,
+  offset = 0,
+  limit = 500,
+  query = "",
+  sort: SortField = null,
+  desc = false,
+  collapsed: string[] = [],
+): Promise<EntryPage> {
+  return invoke<EntryPage>("archive_list", {
+    path,
+    offset,
+    limit,
+    query,
+    sort,
+    desc,
+    collapsed,
+  });
+}
+
+/** 读单个条目内容（默认上限 8MB），供预览面板使用。 */
+export function readEntry(
+  path: string,
+  entry: string,
+  limit = 8 * 1024 * 1024,
+  password?: string,
+): Promise<EntryPreview> {
+  return invoke<EntryPreview>("archive_entry", { path, entry, limit, password });
+}
+
+export function readArchiveInfo(path: string): Promise<ArchiveInfo> {
+  return invoke<ArchiveInfo>("archive_info", { path });
+}
+
+export async function pickDirectory(title: string): Promise<string | null> {
+  const selected = await open({ multiple: false, directory: true, title });
+  return typeof selected === "string" ? selected : null;
+}
+
+export function extractArchive(
+  path: string,
+  dest: string,
+  conflict: "overwrite" | "skip" | "rename",
+  only?: string[],
+  password?: string,
+): Promise<string> {
+  return invoke<string>("extract_archive", {
+    path,
+    dest,
+    conflict,
+    only: only ?? null,
+    password: password ?? null,
+  });
+}
+
+export function cancelJob(jobId: string): Promise<boolean> {
+  return invoke<boolean>("cancel_job", { jobId });
+}
+/** 多选文件，用于「压缩」面板添加源。 */
+export async function pickFiles(title = "选择要压缩的文件"): Promise<string[]> {
+  const selected = await open({ multiple: true, directory: false, title });
+  if (!selected) return [];
+  return Array.isArray(selected) ? selected : [selected];
+}
+
+/** 选保存位置，扩展名随格式变化。 */
+export async function pickSavePath(
+  defaultName: string,
+  extensions: string[],
+): Promise<string | null> {
+  const path = await save({
+    defaultPath: defaultName,
+    filters: [{ name: "归档", extensions }],
+  });
+  return path ?? null;
+}
+
+/** 目标同名时后端会加序号，这里问一下最终路径。 */
+export function resolveArchivePath(dest: string): Promise<string> {
+  return invoke<string>("resolve_archive_path", { dest });
+}
+
+export type CreateFormat =
+  | "zip"
+  | "7z"
+  | "tar"
+  | "tar.gz"
+  | "tar.bz2"
+  | "tar.xz"
+  | "tar.zst";
+
+export interface CreateOptions {
+  password?: string;
+  /** 分卷大小（字节），不传表示不分割 */
+  split?: number;
+  /** 跳过 .DS_Store / ._* 这类 Mac 元数据，默认 true */
+  excludeMac?: boolean;
+  /** 归档成功后删除源 */
+  deleteSource?: boolean;
+  /** 每个源单独打一个包 */
+  each?: boolean;
+  /** 写完回读校验产物 */
+  verify?: boolean;
+}
+
+export function createArchive(
+  sources: string[],
+  dest: string,
+  format: CreateFormat,
+  level: number,
+  options: CreateOptions = {},
+): Promise<string> {
+  return invoke<string>("create_archive", {
+    sources,
+    dest,
+    format,
+    level,
+    password: options.password,
+    split: options.split,
+    excludeMac: options.excludeMac,
+    deleteSource: options.deleteSource,
+    each: options.each,
+    verify: options.verify,
+  });
+}
+
+export interface HistoryItem {
+  path: string;
+  name: string;
+  /** 归档条目数 / 打包的文件数 */
+  count: number;
+  bytes: number;
+  /** Unix 秒 */
+  at: number;
+}
+
+export interface History {
+  opened: HistoryItem[];
+  created: HistoryItem[];
+}
+
+/** 在当前视图里上下挪一行，用于 ↑/↓；到头返回 null。 */
+export function archiveNeighbor(
+  path: string,
+  entry: string,
+  delta: number,
+  query = "",
+  sort: SortField = null,
+  desc = false,
+  collapsed: string[] = [],
+): Promise<Neighbor | null> {
+  return invoke<Neighbor | null>("archive_neighbor", {
+    path,
+    entry,
+    delta,
+    query,
+    sort,
+    desc,
+    collapsed,
+  });
+}
+
+export function historyList(): Promise<History> {
+  return invoke<History>("history_list");
+}
+
+/** 把条目解到临时目录，供拖到访达时给文件 URL。 */
+export function prepareDrag(
+  path: string,
+  entries: string[],
+  password: string | null = null,
+): Promise<DragItem[]> {
+  return invoke<DragItem[]>("prepare_drag", { path, entries, password });
+}
+
+/** 写系统剪贴板（后端走 pbcopy）。 */
+export function copyToClipboard(text: string): Promise<void> {
+  return invoke<void>("copy_to_clipboard", { text });
+}
+
+/** 在访达中选中该文件。 */
+export function revealInFinder(path: string): Promise<void> {
+  return invoke<void>("reveal_in_finder", { path });
+}
+
+/** 解单条到临时目录并用系统默认应用打开（PDF 靠它翻页）。 */
+export function openEntryExternally(
+  path: string,
+  entry: string,
+  password: string | null = null,
+): Promise<void> {
+  return invoke<void>("open_entry_externally", { path, entry, password });
+}
+
+export function historyClear(kind: "opened" | "created"): Promise<void> {
+  return invoke<void>("history_clear", { kind });
+}

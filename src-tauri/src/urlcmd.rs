@@ -1,0 +1,109 @@
+//! Finder Sync 扩展发来的 `plico://` 请求。
+//!
+//! 扩展本身跑在沙箱里，不能解压也不能起进程，所以它只负责拼 URL；
+//! 真正的活在这里做，和 GUI、CLI 共用同一套 Rust 引擎。
+//!
+//! - `plico://extract?src=<归档路径>&dest=<输出目录>`
+//! - `plico://compress?src=<源路径或文件夹>&out=<输出 zip>`
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use plico_core::{ConflictPolicy, ExtractOptions};
+use plico_formats::{create, CreateOptions, OutputFormat};
+use tauri::{AppHandle, Emitter, Manager};
+
+pub const EVENT: &str = "finder-action";
+
+pub fn handle(app: &AppHandle, url: &url::Url) {
+    let action = url.host_str().unwrap_or_default().to_string();
+    let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let app = app.clone();
+
+    std::thread::spawn(move || {
+        let result = match action.as_str() {
+            "extract" => extract(&params),
+            "compress" => compress(&params),
+            _ => Err(format!("不认识的动作：{action}")),
+        };
+
+        match result {
+            Ok(message) => notify(&app, message, false),
+            Err(message) => notify(&app, message, true),
+        }
+    });
+}
+
+fn extract(params: &HashMap<String, String>) -> Result<String, String> {
+    let src = required(params, "src")?;
+    let dest = params
+        .get("dest")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| src.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")));
+
+    std::fs::create_dir_all(&dest).map_err(|err| format!("建不了输出目录：{err}"))?;
+
+    let options = ExtractOptions {
+        dest: dest.clone(),
+        conflict: ConflictPolicy::Rename,
+        preserve_mode: true,
+        password: None,
+        only: None,
+    };
+    let report = plico_formats::extract(&src, &options, &mut |_| {}, &|| false)
+        .map_err(|err| format!("解压失败：{err}"))?;
+    Ok(format!("已解压 {} 个文件到 {}", report.files, dest.display()))
+}
+
+fn compress(params: &HashMap<String, String>) -> Result<String, String> {
+    let src = required(params, "src")?;
+    let out = match params.get("out") {
+        Some(path) => PathBuf::from(path),
+        None => {
+            let name = src
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| "归档".into());
+            src.parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(format!("{name}.zip"))
+        }
+    };
+
+    let options = CreateOptions {
+        format: OutputFormat::Zip,
+        level: 6,
+        preserve_mode: true,
+        password: None,
+        split: None,
+        exclude_mac: true,
+        delete_source: false,
+        each: false,
+        verify: true,
+    };
+    create(&out, &[src.clone()], &options, &mut |_| {}, &|| false)
+        .map_err(|err| format!("压缩失败：{err}"))?;
+    Ok(format!("已创建 {}", out.display()))
+}
+
+fn required(params: &HashMap<String, String>, key: &str) -> Result<PathBuf, String> {
+    let raw = params
+        .get(key)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("缺少参数 {key}"))?;
+    let path = PathBuf::from(raw);
+    if !path.exists() {
+        return Err(format!("找不到 {}", path.display()));
+    }
+    Ok(path)
+}
+
+fn notify(app: &AppHandle, message: String, failed: bool) {
+    // 窗口可能在最小化或已关，先把用户叫回来再看提示条
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    let _ = app.emit(EVENT, (message, failed));
+}

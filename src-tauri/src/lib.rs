@@ -1,0 +1,918 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use plico_core::{ArchiveInfo, ConflictPolicy, Entry, ExtractOptions, Progress};
+use tauri::{Emitter, Manager, State};
+
+#[cfg(target_os = "macos")]
+mod services;
+mod urlcmd;
+mod history;
+
+/// 带路径启动时暂存的归档路径。
+///
+/// 用“前端来取”而不是“后端定时推”，是为了避开启动竞态：
+/// 推送早于监听注册就会丢事件，而取一次不存在这个问题。
+#[derive(Default)]
+struct PendingOpen(Mutex<Option<String>>);
+
+#[tauri::command]
+fn take_pending_open(state: State<'_, PendingOpen>) -> Option<String> {
+    state.0.lock().ok().and_then(|mut slot| slot.take())
+}
+
+/// 已打开的归档缓存。
+///
+/// 列表要分页，每次翻页都把归档重读一遍太浪费；条目表在打开时就已经解析好了，
+/// 留在内存里按 offset/limit 切片即可。同一时刻只缓存一个归档——用户在窗口里
+/// 也只会看一个归档。
+#[derive(Default)]
+struct ArchiveCache {
+    current: Mutex<Option<Arc<CachedArchive>>>,
+    /// 当前筛选/排序下的行号序列，键是 query|sort|desc。翻页时不必重算。
+    view: Mutex<Option<(String, Vec<usize>)>>,
+}
+
+struct CachedArchive {
+    path: String,
+    info: ArchiveInfo,
+    entries: Vec<Entry>,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryPage {
+    offset: usize,
+    total: usize,
+    entries: Vec<Entry>,
+}
+
+fn cached_archive(cache: &ArchiveCache, path: &str) -> Result<Arc<CachedArchive>, String> {
+    if let Ok(guard) = cache.current.lock() {
+        if let Some(hit) = guard.as_ref() {
+            if hit.path == path {
+                return Ok(hit.clone());
+            }
+        }
+    }
+    let reader = plico_formats::open(Path::new(path)).map_err(|e| e.to_string())?;
+    let fresh = Arc::new(CachedArchive {
+        path: path.to_string(),
+        info: reader.info().clone(),
+        entries: reader.entries().to_vec(),
+    });
+    if let Ok(mut guard) = cache.current.lock() {
+        *guard = Some(fresh.clone());
+    }
+    // 换归档时行号序列一定失效，直接丢掉
+    if let Ok(mut guard) = cache.view.lock() {
+        *guard = None;
+    }
+    Ok(fresh)
+}
+
+/// 按筛选 + 排序得到行号序列。
+///
+/// 排序放在后端：一是翻页时顺序稳定，二是十万条排序在 Rust 里是毫秒级，
+/// 前端只拿当前页，不需要把全量条目搬过去。
+fn view_indices(
+    cache: &ArchiveCache,
+    archive: &CachedArchive,
+    query: &str,
+    sort: Option<&str>,
+    desc: bool,
+    collapsed: &[String],
+) -> Vec<usize> {
+    // key 必须带归档路径：换了包之后条目数会变，复用旧行号会越界；
+    // 折叠状态同样参与 key，否则收起的目录还会留在序列里
+    let mut folded = collapsed.to_vec();
+    folded.sort();
+    let key = format!(
+        "{}|{query}|{}|{desc}|{}",
+        archive.path,
+        sort.unwrap_or("-"),
+        folded.join(",")
+    );
+    if let Ok(guard) = cache.view.lock() {
+        if let Some((cached_key, indices)) = guard.as_ref() {
+            if cached_key == &key {
+                return indices.clone();
+            }
+        }
+    }
+
+    let needle = query.trim().to_lowercase();
+    let mut indices: Vec<usize> = archive
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| needle.is_empty() || entry.path.to_lowercase().contains(&needle))
+        // 收起的目录行留着（三角改成朝右），只把底下的条目藏掉
+        .filter(|(_, entry)| {
+            !folded
+                .iter()
+                .any(|dir| entry.path.starts_with(&format!("{dir}/")))
+        })
+        .map(|(index, _)| index)
+        .collect();
+
+    if let Some(field) = sort {
+        match field {
+            "size" => indices.sort_by_key(|&i| archive.entries[i].size),
+            "compressed" => indices.sort_by_key(|&i| archive.entries[i].compressed),
+            _ => indices.sort_by(|&a, &b| {
+                archive.entries[a]
+                    .path
+                    .to_lowercase()
+                    .cmp(&archive.entries[b].path.to_lowercase())
+            }),
+        }
+        if desc {
+            indices.reverse();
+        }
+    }
+
+    if let Ok(mut guard) = cache.view.lock() {
+        *guard = Some((key, indices.clone()));
+    }
+    indices
+}
+
+/// 运行中的解压任务：job_id → 取消标志。
+#[derive(Clone, Default)]
+struct Jobs(Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>);
+
+static JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_job_id() -> String {
+    format!("job-{}", JOB_SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JobProgress {
+    job_id: String,
+    files_done: usize,
+    files_total: usize,
+    bytes_done: u64,
+    bytes_total: u64,
+    current: String,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JobDone {
+    job_id: String,
+    files: usize,
+    bytes: u64,
+    skipped: usize,
+    unsafe_entries: usize,
+    /// 压缩任务的实际落盘路径（可能因同名改成 `xxx (1).zip`）；解压为 None
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dest: Option<String>,
+    /// 分成了几卷，0 表示没分割
+    #[serde(default)]
+    parts: usize,
+    /// 实际产生的所有文件（分卷各段 / each 模式的多个包）
+    #[serde(default)]
+    outputs: Vec<String>,
+    /// 已删除的源个数
+    #[serde(default)]
+    deleted: usize,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JobFailed {
+    job_id: String,
+    message: String,
+}
+
+/// 只读归档头部信息：条目数、总大小、是否加密。
+///
+/// 打开成功顺手记一条「最近打开」——失败的不记，免得列表里堆着打不开的路径。
+#[tauri::command]
+fn archive_info(
+    app: tauri::AppHandle,
+    cache: State<'_, ArchiveCache>,
+    path: String,
+) -> Result<ArchiveInfo, String> {
+    let archive = cached_archive(&cache, &path)?;
+    let info = archive.info.clone();
+    history::record_opened(&app, &path, info.entry_count, info.total_size);
+    Ok(info)
+}
+
+#[tauri::command]
+fn history_list(app: tauri::AppHandle) -> history::History {
+    history::load(&app)
+}
+
+#[tauri::command]
+fn history_clear(app: tauri::AppHandle, kind: String) {
+    history::clear(&app, &kind);
+}
+
+/// 分页取条目。
+///
+/// 十万条归档也不会一次性过 IPC：默认每页 500 条，不传 limit 时按整页返回。
+#[tauri::command]
+fn archive_list(
+    cache: State<'_, ArchiveCache>,
+    path: String,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    query: Option<String>,
+    sort: Option<String>,
+    desc: Option<bool>,
+    collapsed: Option<Vec<String>>,
+) -> Result<EntryPage, String> {
+    let archive = cached_archive(&cache, &path)?;
+    let indices = view_indices(
+        &cache,
+        &archive,
+        query.as_deref().unwrap_or(""),
+        sort.as_deref(),
+        desc.unwrap_or(false),
+        collapsed.as_deref().unwrap_or(&[]),
+    );
+
+    let total = indices.len();
+    let offset = offset.unwrap_or(0).min(total);
+    let limit = limit.unwrap_or(500).clamp(1, 5000);
+    let end = (offset + limit).min(total);
+    Ok(EntryPage {
+        offset,
+        total,
+        entries: indices[offset..end]
+            .iter()
+            .map(|&i| archive.entries[i].clone())
+            .collect(),
+    })
+}
+
+/// 单个条目的内容，供预览面板使用。
+///
+/// 二进制统一走 base64：Tauri 的 JSON IPC 传数字数组会把 8MB 撑成几十 MB 文本，
+/// 前端还要再转一遍。
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryPreview {
+    path: String,
+    size: u64,
+    /// 是否因为超过上限被截断
+    truncated: bool,
+    /// 内容是合法 UTF-8，前端可以直接按文本渲染
+    is_text: bool,
+    base64: String,
+}
+
+#[tauri::command]
+fn archive_entry(
+    path: String,
+    entry: String,
+    limit: Option<usize>,
+    password: Option<String>,
+) -> Result<EntryPreview, String> {
+    let reader = plico_formats::open(Path::new(&path)).map_err(|e| e.to_string())?;
+    let max = limit.unwrap_or(8 * 1024 * 1024).min(64 * 1024 * 1024);
+    let bytes = reader
+        .read_entry(&entry, Some(max + 1), password.as_deref())
+        .map_err(|e| e.to_string())?;
+    let truncated = bytes.len() > max;
+    let bytes = if truncated { bytes[..max].to_vec() } else { bytes };
+
+    Ok(EntryPreview {
+        path: entry,
+        size: bytes.len() as u64,
+        truncated,
+        is_text: std::str::from_utf8(&bytes).is_ok(),
+        base64: BASE64.encode(&bytes),
+    })
+}
+
+/// 面板里预览“最终会存到哪”：同名已存在时返回加序号后的路径。
+#[tauri::command]
+fn resolve_archive_path(dest: String) -> String {
+    plico_formats::resolve_output_path(Path::new(&dest))
+        .to_string_lossy()
+        .to_string()
+}
+
+/// 启动压缩任务，立刻返回 job_id；进度与结果复用 job:// 系列事件。
+#[derive(serde::Serialize)]
+struct Neighbor {
+    index: usize,
+    path: String,
+}
+
+/// 在当前视图里取相对 `entry` 上下挪 `delta` 行的条目，用于 ↑/↓ 逐行移动。
+#[tauri::command]
+fn archive_neighbor(
+    cache: State<'_, ArchiveCache>,
+    path: String,
+    entry: String,
+    delta: i64,
+    query: Option<String>,
+    sort: Option<String>,
+    desc: Option<bool>,
+    collapsed: Option<Vec<String>>,
+) -> Result<Option<Neighbor>, String> {
+    let archive = cached_archive(&cache, &path)?;
+    let indices = view_indices(
+        &cache,
+        &archive,
+        query.as_deref().unwrap_or(""),
+        sort.as_deref(),
+        desc.unwrap_or(false),
+        collapsed.as_deref().unwrap_or(&[]),
+    );
+    if indices.is_empty() {
+        return Ok(None);
+    }
+
+    let current = if entry.is_empty() {
+        None
+    } else {
+        archive
+            .entries
+            .iter()
+            .position(|item| item.path == entry)
+            .and_then(|raw| indices.iter().position(|&index| index == raw))
+    };
+
+    let target = match current {
+        Some(position) => {
+            // 越界就钳在首尾：普通 ↑/↓ 到头停住，⌘↑/⌘↓ 一次传极大值直接跳首尾
+            (position as i64)
+                .saturating_add(delta)
+                .clamp(0, indices.len() as i64 - 1) as usize
+        }
+        // 没有选中时：↓ 落到第一行，↑ 落到最后一行
+        None if delta >= 0 => 0,
+        None => indices.len() - 1,
+    };
+
+    let index = indices[target];
+    Ok(Some(Neighbor {
+        index: target,
+        path: archive.entries[index].path.clone(),
+    }))
+}
+
+#[derive(serde::Serialize)]
+struct DragItem {
+    name: String,
+    path: String,
+}
+
+/// 把要拖出去的条目先解到临时目录，返回它们的真实磁盘路径。
+///
+/// webview 拖到访达只能给文件 URL，所以必须先把条目落地；同一组条目按
+/// 归档路径 + 条目集合做键，重复拖拽直接命中上次的目录。
+/// 拖拽落地的临时目录按「归档 + 选中组合」累积，启动时清掉超过一天的。
+/// 建目录/解压都会刷新 mtime，所以判断的是最后一次使用时间。
+fn cleanup_drag_cache(max_age: std::time::Duration) {
+    let root = std::env::temp_dir().join("plico-drag");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_dir() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else { continue };
+        let Ok(age) = now.duration_since(modified) else { continue };
+        if age < max_age {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&path);
+    }
+}
+
+#[tauri::command]
+fn prepare_drag(
+    path: String,
+    entries: Vec<String>,
+    password: Option<String>,
+) -> Result<Vec<DragItem>, String> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut sorted = entries.clone();
+    sorted.sort();
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    sorted.hash(&mut hasher);
+    let dir = std::env::temp_dir()
+        .join("plico-drag")
+        .join(format!("{:x}", hasher.finish()));
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+
+    let options = ExtractOptions {
+        dest: dir.clone(),
+        // 拖拽要的是稳定路径，撞名直接覆盖上一次的残留
+        conflict: ConflictPolicy::Overwrite,
+        preserve_mode: false,
+        password,
+        only: Some(entries.clone()),
+    };
+    plico_formats::extract(Path::new(&path), &options, &mut |_| {}, &|| false)
+        .map_err(|err| err.to_string())?;
+
+    let mut items = Vec::new();
+    for entry in &entries {
+        let trimmed = entry.trim_end_matches('/');
+        let candidate = dir.join(trimmed);
+        let actual = if candidate.exists() {
+            candidate
+        } else {
+            dir.join(trimmed.rsplit('/').next().unwrap_or(trimmed))
+        };
+        if !actual.exists() {
+            continue;
+        }
+        let name = actual
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| trimmed.to_string());
+        items.push(DragItem {
+            name,
+            path: actual.to_string_lossy().to_string(),
+        });
+    }
+    Ok(items)
+}
+
+/// 写系统剪贴板。走 pbcopy 而不是 navigator.clipboard：
+/// webview 里没有用户手势时写剪贴板会被拒，右键菜单点进来也可能丢手势。
+#[tauri::command]
+fn copy_to_clipboard(text: String) -> Result<(), String> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("pbcopy")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    if let Some(stdin) = child.stdin.as_mut() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|err| err.to_string())?;
+    }
+    child.wait().map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+/// 在访达里选中这个文件（右键菜单的「在访达中显示」）。
+#[tauri::command]
+fn reveal_in_finder(path: String) -> Result<(), String> {
+    std::process::Command::new("open")
+        .arg("-R")
+        .arg(&path)
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+/// 把单条解到临时目录，再交给系统默认应用打开。
+/// PDF 走这条路才能翻页、缩放（WKWebView 里嵌的 PDF 没有控件）。
+#[tauri::command]
+fn open_entry_externally(
+    path: String,
+    entry: String,
+    password: Option<String>,
+) -> Result<(), String> {
+    let dir = std::env::temp_dir().join("plico-preview");
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let options = ExtractOptions {
+        dest: dir.clone(),
+        conflict: ConflictPolicy::Overwrite,
+        preserve_mode: false,
+        password,
+        only: Some(vec![entry.clone()]),
+    };
+    plico_formats::extract(
+        Path::new(&path),
+        &options,
+        &mut |_| {},
+        &|| false,
+    )
+    .map_err(|err| err.to_string())?;
+
+    // 解出来的位置取决于包内层级：先试原路径，再试 basename
+    let name = entry.rsplit('/').next().unwrap_or(&entry).to_string();
+    let target = [dir.join(&entry), dir.join(&name)]
+        .into_iter()
+        .find(|candidate| candidate.exists())
+        .ok_or_else(|| format!("解压后找不到 {entry}"))?;
+    // 明确交给「预览」：默认 PDF 应用可能是 WPS 之类，翻页体验不如系统预览
+    std::process::Command::new("open")
+        .arg("-a")
+        .arg("Preview")
+        .arg(&target)
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn create_archive(
+    app: tauri::AppHandle,
+    jobs: State<'_, Jobs>,
+    sources: Vec<String>,
+    dest: String,
+    format: String,
+    level: u32,
+    password: Option<String>,
+    // 分卷大小（字节），None 或 0 表示不分割
+    split: Option<u64>,
+    // 跳过 .DS_Store / ._* 这类 Mac 元数据
+    exclude_mac: Option<bool>,
+    // 归档成功后删除源
+    delete_source: Option<bool>,
+    // 每个源单独打一个包
+    each: Option<bool>,
+    // 写完回读校验
+    verify: Option<bool>,
+) -> Result<String, String> {
+    let output_format = match format.as_str() {
+        "zip" => plico_formats::OutputFormat::Zip,
+        "7z" => plico_formats::OutputFormat::SevenZ,
+        "tar" => plico_formats::OutputFormat::Tar,
+        "tar.gz" => plico_formats::OutputFormat::TarGz,
+        "tar.bz2" => plico_formats::OutputFormat::TarBz2,
+        "tar.xz" => plico_formats::OutputFormat::TarXz,
+        "tar.zst" => plico_formats::OutputFormat::TarZst,
+        // 单文件流：GUI 面板没做入口，但命令层留着，方便别处调用
+        "gz" => plico_formats::OutputFormat::Gz,
+        "bz2" => plico_formats::OutputFormat::Bz2,
+        "xz" => plico_formats::OutputFormat::Xz,
+        "zst" => plico_formats::OutputFormat::Zstd,
+        other => return Err(format!("不支持写入 {other} 格式")),
+    };
+    if sources.is_empty() {
+        return Err("没有要归档的文件".to_string());
+    }
+
+    let job_id = next_job_id();
+    let token = Arc::new(AtomicBool::new(false));
+    if let Ok(mut map) = jobs.0.lock() {
+        map.insert(job_id.clone(), token.clone());
+    }
+
+    let registry = jobs.0.clone();
+    let id = job_id.clone();
+    std::thread::spawn(move || {
+        let mut last = Instant::now();
+        let mut on_progress = |p: Progress| {
+            let finished = p.bytes_done >= p.bytes_total;
+            if !finished && last.elapsed() < Duration::from_millis(80) {
+                return;
+            }
+            last = Instant::now();
+            let _ = app.emit(
+                "job://progress",
+                JobProgress {
+                    job_id: id.clone(),
+                    files_done: p.files_done,
+                    files_total: p.files_total,
+                    bytes_done: p.bytes_done,
+                    bytes_total: p.bytes_total,
+                    current: p.current,
+                },
+            );
+        };
+
+        let options = plico_formats::CreateOptions {
+            format: output_format,
+            level: level.min(9),
+            preserve_mode: true,
+            password,
+            split: split.filter(|size| *size > 0),
+            exclude_mac: exclude_mac.unwrap_or(true),
+            delete_source: delete_source.unwrap_or(false),
+            each: each.unwrap_or(false),
+            verify: verify.unwrap_or(false),
+        };
+        let paths: Vec<PathBuf> = sources.iter().map(PathBuf::from).collect();
+        let cancel_token = token.clone();
+        let should_cancel = move || cancel_token.load(Ordering::Relaxed);
+
+        let result = plico_formats::create(
+            Path::new(&dest),
+            &paths,
+            &options,
+            &mut on_progress,
+            &should_cancel,
+        );
+
+        match result {
+            Ok(report) => {
+                if let Some(first) = report.outputs.first() {
+                    history::record_created(
+                        &app,
+                        &first.to_string_lossy(),
+                        report.files,
+                        report.bytes,
+                    );
+                }
+                let _ = app.emit(
+                    "job://done",
+                    JobDone {
+                        job_id: id.clone(),
+                        files: report.files,
+                        bytes: report.bytes,
+                        skipped: report.skipped,
+                        unsafe_entries: 0,
+                        dest: Some(report.dest.to_string_lossy().to_string()),
+                        parts: report.parts,
+                        outputs: report
+                            .outputs
+                            .iter()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .collect(),
+                        deleted: report.deleted,
+                    },
+                );
+            }
+            Err(err) => {
+                let _ = app.emit(
+                    "job://error",
+                    JobFailed {
+                        job_id: id.clone(),
+                        message: err.to_string(),
+                    },
+                );
+            }
+        }
+
+        if let Ok(mut map) = registry.lock() {
+            map.remove(&id);
+        }
+    });
+
+    Ok(job_id)
+}
+
+/// 启动解压任务，立刻返回 job_id；进度与结果通过事件回推。
+#[tauri::command]
+fn extract_archive(
+    app: tauri::AppHandle,
+    jobs: State<'_, Jobs>,
+    path: String,
+    dest: String,
+    conflict: ConflictPolicy,
+    // 只解这些条目；不传表示整包解压
+    only: Option<Vec<String>>,
+    password: Option<String>,
+) -> Result<String, String> {
+    let job_id = next_job_id();
+    let token = Arc::new(AtomicBool::new(false));
+
+    if let Ok(mut map) = jobs.0.lock() {
+        map.insert(job_id.clone(), token.clone());
+    }
+
+    let registry = jobs.0.clone();
+    let id = job_id.clone();
+    std::thread::spawn(move || {
+        let mut last = Instant::now();
+        let mut on_progress = |p: Progress| {
+            let finished = p.bytes_done >= p.bytes_total;
+            // 每 80ms 一次，但最后一条必须发出去，否则进度条停在 99%
+            if !finished && last.elapsed() < Duration::from_millis(80) {
+                return;
+            }
+            last = Instant::now();
+            let _ = app.emit(
+                "job://progress",
+                JobProgress {
+                    job_id: id.clone(),
+                    files_done: p.files_done,
+                    files_total: p.files_total,
+                    bytes_done: p.bytes_done,
+                    bytes_total: p.bytes_total,
+                    current: p.current,
+                },
+            );
+        };
+
+        let options = ExtractOptions {
+            dest: PathBuf::from(&dest),
+            conflict,
+            preserve_mode: true,
+            password,
+            only: only.clone(),
+        };
+        let cancel_token = token.clone();
+        let should_cancel = move || cancel_token.load(Ordering::Relaxed);
+
+        let result = plico_formats::extract(Path::new(&path), &options, &mut on_progress, &should_cancel);
+
+        match result {
+            Ok(report) => {
+                let _ = app.emit(
+                    "job://done",
+                    JobDone {
+                        job_id: id.clone(),
+                        files: report.files,
+                        bytes: report.bytes,
+                        skipped: report.skipped,
+                        unsafe_entries: report.unsafe_entries,
+                        dest: None,
+                        parts: 0,
+                        outputs: Vec::new(),
+                        deleted: 0,
+                    },
+                );
+            }
+            Err(err) => {
+                let _ = app.emit(
+                    "job://error",
+                    JobFailed {
+                        job_id: id.clone(),
+                        message: err.to_string(),
+                    },
+                );
+            }
+        }
+
+        if let Ok(mut map) = registry.lock() {
+            map.remove(&id);
+        }
+    });
+
+    Ok(job_id)
+}
+
+#[tauri::command]
+fn cancel_job(jobs: State<'_, Jobs>, job_id: String) -> bool {
+    if let Ok(map) = jobs.0.lock() {
+        if let Some(token) = map.get(&job_id) {
+            token.store(true, Ordering::Relaxed);
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(PendingOpen::default())
+        .manage(Jobs::default())
+        .manage(ArchiveCache::default())
+        .setup(|app| {
+            // Finder「服务」菜单的两个入口：解压到此处 / 压缩为 zip
+            #[cfg(target_os = "macos")]
+            services::install(app.handle());
+            // 清临时拖拽目录不阻塞窗口出现，丢到后台线程
+            std::thread::spawn(|| cleanup_drag_cache(std::time::Duration::from_secs(24 * 60 * 60)));
+            if let Some(path) = std::env::args().skip(1).find(|arg| !arg.starts_with('-')) {
+                if let Some(state) = app.try_state::<PendingOpen>() {
+                    if let Ok(mut slot) = state.0.lock() {
+                        *slot = Some(path);
+                    }
+                }
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            archive_info,
+            archive_list,
+            archive_entry,
+            open_entry_externally,
+            archive_neighbor,
+            reveal_in_finder,
+            copy_to_clipboard,
+            prepare_drag,
+            take_pending_open,
+            extract_archive,
+            create_archive,
+            resolve_archive_path,
+            cancel_job,
+            history_list,
+            history_clear
+        ])
+        .build(tauri::generate_context!())
+        .expect("启动 Plico 失败");
+
+    // Finder 扩展走 `plico://` 唤起主程序做事，这里接住
+    app.run(|handle, event| {
+        if let tauri::RunEvent::Opened { urls } = event {
+            for url in urls {
+                if url.scheme() == "plico" {
+                    urlcmd::handle(handle, &url);
+                }
+            }
+        }
+    });
+}
+#[cfg(test)]
+mod tests {
+    /// 回归：换了归档之后（条目数变少），行号缓存必须失效，否则 archive_list 越界崩溃。
+    #[test]
+    fn view_cache_is_per_archive() {
+        fn archive(path: &str, n: usize) -> CachedArchive {
+            let entries: Vec<plico_core::Entry> = (0..n)
+                .map(|i| plico_core::Entry {
+                    path: format!("f{i}.txt"),
+                    size: i as u64,
+                    compressed: i as u64,
+                    mtime: None,
+                    mode: None,
+                    is_dir: false,
+                    encrypted: false,
+                })
+                .collect();
+            let info = plico_core::ArchiveInfo::new(plico_core::Format::Zip, &entries);
+            CachedArchive {
+                path: path.to_string(),
+                info,
+                entries,
+            }
+        }
+
+        let cache = ArchiveCache::default();
+        let big = archive("/tmp/big.zip", 8);
+        let small = archive("/tmp/small.zip", 5);
+
+        let first = view_indices(&cache, &big, "", None, false, &[]);
+        assert_eq!(first.len(), 8);
+
+        // 同一个 query/sort/desc，换了包就必须重新算
+        let second = view_indices(&cache, &small, "", None, false, &[]);
+        assert_eq!(second.len(), 5);
+        assert!(second.iter().all(|&i| i < small.entries.len()));
+    }
+
+    use super::*;
+
+    fn archive_with(entries: &[(&str, u64, u64)]) -> CachedArchive {
+        CachedArchive {
+            path: "/tmp/fake.zip".to_string(),
+            info: ArchiveInfo {
+                format: "zip".to_string(),
+                entry_count: entries.len(),
+                total_size: entries.iter().map(|e| e.1).sum(),
+                total_compressed: entries.iter().map(|e| e.2).sum(),
+                encrypted: false,
+            },
+            entries: entries
+                .iter()
+                .map(|(path, size, compressed)| {
+                    let mut entry = Entry::file(*path, *size);
+                    entry.compressed = *compressed;
+                    entry
+                })
+                .collect(),
+        }
+    }
+
+    fn order(cache: &ArchiveCache, archive: &CachedArchive, query: &str, sort: Option<&str>, desc: bool) -> Vec<String> {
+        view_indices(cache, archive, query, sort, desc, &[])
+            .iter()
+            .map(|&i| archive.entries[i].path.clone())
+            .collect()
+    }
+
+    #[test]
+    fn view_keeps_archive_order_by_default() {
+        let cache = ArchiveCache::default();
+        let archive = archive_with(&[("b.txt", 2, 2), ("a.txt", 1, 1), ("c.txt", 3, 3)]);
+        assert_eq!(order(&cache, &archive, "", None, false), ["b.txt", "a.txt", "c.txt"]);
+    }
+
+    #[test]
+    fn view_sorts_by_name_and_size_with_direction() {
+        let cache = ArchiveCache::default();
+        let archive = archive_with(&[("b.txt", 30, 3), ("a.txt", 10, 1), ("c.txt", 20, 2)]);
+
+        assert_eq!(order(&cache, &archive, "", Some("name"), false), ["a.txt", "b.txt", "c.txt"]);
+        assert_eq!(order(&cache, &archive, "", Some("name"), true), ["c.txt", "b.txt", "a.txt"]);
+        assert_eq!(order(&cache, &archive, "", Some("size"), false), ["a.txt", "c.txt", "b.txt"]);
+        assert_eq!(order(&cache, &archive, "", Some("size"), true), ["b.txt", "c.txt", "a.txt"]);
+    }
+
+    #[test]
+    fn view_filters_case_insensitively() {
+        let cache = ArchiveCache::default();
+        let archive = archive_with(&[("Docs/Readme.MD", 1, 1), ("photos/a.jpg", 1, 1)]);
+
+        assert_eq!(order(&cache, &archive, "readme", None, false), ["Docs/Readme.MD"]);
+        assert_eq!(order(&cache, &archive, "PHOTOS", None, false), ["photos/a.jpg"]);
+        assert!(order(&cache, &archive, "nope", None, false).is_empty());
+    }
+}

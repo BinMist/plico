@@ -1,0 +1,265 @@
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use crate::error::{sanitize_entry_path, PlicoError, Result};
+
+/// 目标文件已存在时的处理方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictPolicy {
+    Overwrite,
+    Skip,
+    /// 默认策略：保留两边，新文件加序号。和解压工具无关，是怕用户丢数据。
+    #[default]
+    Rename,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtractOptions {
+    pub dest: PathBuf,
+    pub conflict: ConflictPolicy,
+    pub preserve_mode: bool,
+    pub password: Option<String>,
+    /// 只解压这些条目（按归档内路径精确匹配）。`None` 表示整包解压。
+    ///
+    /// “双击解压此项”走的就是这条路径，避免为了一个文件把整包重新扫一遍。
+    pub only: Option<Vec<String>>,
+}
+
+impl ExtractOptions {
+    pub fn new(dest: impl Into<PathBuf>) -> Self {
+        Self {
+            dest: dest.into(),
+            conflict: ConflictPolicy::default(),
+            preserve_mode: true,
+            password: None,
+            only: None,
+        }
+    }
+
+    /// 该条目是否在本次解压范围内。
+    ///
+    /// 选中目录时按前缀带走整棵子树，这样「解压所选」里勾一个文件夹就是整目录。
+    pub fn accepts(&self, entry_path: &str) -> bool {
+        match &self.only {
+            None => true,
+            Some(list) => list.iter().any(|p| {
+                p == entry_path
+                    || entry_path
+                        .strip_prefix(p.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            }),
+        }
+    }
+}
+
+/// 进度快照。GUI 侧按 16ms 节流后再刷界面，核心不做节流。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub files_done: usize,
+    pub files_total: usize,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub current: String,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractReport {
+    pub files: usize,
+    pub bytes: u64,
+    pub skipped: usize,
+    pub unsafe_entries: usize,
+}
+
+/// 解析条目最终落盘路径。
+///
+/// 返回 `None` 表示按 Skip 策略应当跳过。净化失败时返回 Err，
+/// 由调用方决定是整体失败还是计为跳过——目前统一计为跳过并计数，
+/// 因为一个恶意条目不该让整个归档解不出来。
+pub fn resolve_target(
+    dest: &Path,
+    entry_path: &str,
+    policy: ConflictPolicy,
+) -> Result<Option<PathBuf>> {
+    let rel = sanitize_entry_path(entry_path)?;
+    let target = dest.join(&rel);
+    if !target.exists() {
+        return Ok(Some(target));
+    }
+    match policy {
+        ConflictPolicy::Overwrite => Ok(Some(target)),
+        ConflictPolicy::Skip => Ok(None),
+        ConflictPolicy::Rename => Ok(Some(unique_path(&target))),
+    }
+}
+
+/// `a.txt` → `a (1).txt`，直到找到不存在的名字。
+pub fn unique_path(target: &Path) -> PathBuf {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let stem = target
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    let ext = target
+        .extension()
+        .map(|s| format!(".{}", s.to_string_lossy()))
+        .unwrap_or_default();
+
+    for index in 1..10_000 {
+        let candidate = parent.join(format!("{stem} ({index}){ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    parent.join(format!("{stem} (copy){ext}"))
+}
+
+/// 流式写入单个条目。
+///
+/// 先写同目录下的临时文件、完成后 rename，取消或崩溃都不会留下半截文件——
+/// 这是“取消后无残留”这条验收标准的落点。
+pub fn write_entry_stream(
+    target: &Path,
+    reader: &mut dyn Read,
+    expected: u64,
+    on_chunk: &mut dyn FnMut(u64),
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<u64> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let tmp = target.with_extension(format!(
+        "{}.plico-part",
+        target
+            .extension()
+            .map(|e| e.to_string_lossy().to_string())
+            .unwrap_or_default()
+    ));
+
+    let mut out = fs::File::create(&tmp)?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut written: u64 = 0;
+
+    loop {
+        if should_cancel() {
+            drop(out);
+            let _ = fs::remove_file(&tmp);
+            return Err(PlicoError::Cancelled);
+        }
+        let read = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) => {
+                drop(out);
+                let _ = fs::remove_file(&tmp);
+                return Err(PlicoError::Io(err));
+            }
+        };
+        use std::io::Write;
+        if let Err(err) = out.write_all(&buf[..read]) {
+            drop(out);
+            let _ = fs::remove_file(&tmp);
+            return Err(PlicoError::Io(err));
+        }
+        written += read as u64;
+        on_chunk(read as u64);
+    }
+
+    out.sync_all()?;
+    drop(out);
+    fs::rename(&tmp, target)?;
+
+    // 归档里声明的大小与实际写出的不一致时不算致命，但值得记一笔
+    let _ = expected;
+    Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("plico-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn sanitizes_and_joins() {
+        let dir = temp_dir("sanitize");
+        let target = resolve_target(&dir, "a/b.txt", ConflictPolicy::Rename)
+            .unwrap()
+            .unwrap();
+        assert!(target.starts_with(&dir));
+        assert!(target.ends_with("a/b.txt"));
+    }
+
+    #[test]
+    fn rejects_traversal_entries() {
+        let dir = temp_dir("traversal");
+        assert!(resolve_target(&dir, "../../etc/passwd", ConflictPolicy::Overwrite).is_err());
+    }
+
+    #[test]
+    fn skip_policy_returns_none() {
+        let dir = temp_dir("skip");
+        fs::write(dir.join("a.txt"), b"old").unwrap();
+        assert!(resolve_target(&dir, "a.txt", ConflictPolicy::Skip)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn rename_policy_keeps_both() {
+        let dir = temp_dir("rename");
+        fs::write(dir.join("a.txt"), b"old").unwrap();
+        let target = resolve_target(&dir, "a.txt", ConflictPolicy::Rename)
+            .unwrap()
+            .unwrap();
+        assert_eq!(target.file_name().unwrap(), "a (1).txt");
+
+        fs::write(&target, b"new").unwrap();
+        let second = resolve_target(&dir, "a.txt", ConflictPolicy::Rename)
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.file_name().unwrap(), "a (2).txt");
+    }
+
+    #[test]
+    fn cancel_removes_partial_file() {
+        let dir = temp_dir("cancel");
+        let target = dir.join("big.bin");
+        let mut data = std::io::Cursor::new(vec![7u8; 4 * 1024 * 1024]);
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let setter = flag.clone();
+        let checker = flag.clone();
+        let result = write_entry_stream(
+            &target,
+            &mut data,
+            4 * 1024 * 1024,
+            &mut |_| {
+                setter.store(true, std::sync::atomic::Ordering::Relaxed);
+            },
+            &|| checker.load(std::sync::atomic::Ordering::Relaxed),
+        );
+        assert!(matches!(result, Err(PlicoError::Cancelled)));
+        assert!(!target.exists(), "取消后不应留下目标文件");
+        let leftovers: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+        assert!(leftovers.is_empty(), "取消后不应留下临时文件");
+    }
+
+    #[test]
+    fn writes_file_and_creates_parents() {
+        let dir = temp_dir("write");
+        let target = dir.join("x/y/z.txt");
+        let mut data = std::io::Cursor::new(b"hello".to_vec());
+        let written = write_entry_stream(&target, &mut data, 5, &mut |_| {}, &|| false).unwrap();
+        assert_eq!(written, 5);
+        assert_eq!(fs::read(&target).unwrap(), b"hello");
+    }
+}

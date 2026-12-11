@@ -1,0 +1,17 @@
+[package]
+name = "plico-cli"
+description = "plic —— Plico 命令行"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "plic"
+path = "src/main.rs"
+
+[dependencies]
+plico-core = { path = "../plico-core" }
+plico-formats = { path = "../plico-formats" }
+clap.workspace = true
+serde_json.workspace = true

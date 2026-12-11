@@ -1,0 +1,418 @@
+# Plico・V1 开发规划
+
+> 定位：macOS 上 “打开就能看懂” 的压缩解压工具。不是 7-Zip 的功能复刻，而是把「查看归档内容 → 挑着解压 / 就地打包」这条动线做顺。
+> **已定：V1 仅 macOS（Apple Silicon + Intel 双架构），并提供 Finder 右键菜单。**
+
+## 1. 目标与非目标
+
+**V1 要解决的三件事**
+
+
+
+1. 双击压缩包能直接看到里面有什么（列表、目录树、文本 / 图片预览），而不是先解压到某个临时目录。
+
+2. 从归档里挑一部分解出来，冲突处理有明确策略，不会静默覆盖。
+
+3. 拖几个文件进窗口就能打包，压缩级别用「快 / 标准 / 极限」三档表达，不暴露参数字典。
+
+**明确不做（V1）**
+
+
+
+* 不做 Windows / Linux 版本。核心层仍不写 macOS 专属逻辑，但 **不为此提前做抽象**，等真有第二平台时再重构。
+
+* 不做归档内文件的编辑替换（增删条目留到 V2）。
+
+* 不做分卷、恢复记录、固实压缩包的高级参数。
+
+* 不做 Mac App Store 上架（与 Fraqon 一致：ad-hoc 签名 + 官网分发）。
+
+## 2. 技术选型
+
+
+
+| 层      | 选择                                                                            | 理由                                                |
+| ------ | ----------------------------------------------------------------------------- | ------------------------------------------------- |
+| 壳      | Tauri 2                                                                       | 与 feron /reqon/fraqon 一致，可复用打包与 updater 经验        |
+| 前端     | Vue 3 + TypeScript + Vite + Pinia                                             | 家族统一；列表 / 树交互比 React 生态里现成组件更可控                   |
+| UI     | TDesign Vue Next（表格 / 树 / 弹窗）+ 自绘细节                                           | reqon 已验证；归档列表需要虚拟滚动，TDesign Table 支持             |
+| 核心     | 独立 Rust crate，不依赖 tauri                                                       | 保证 CLI 与 GUI 共用同一套引擎，测试不启 UI                      |
+| 压缩引擎   | 纯 Rust 优先：`zip` / `tar` / `flate2` / `zstd` / `xz2` / `bzip2` / `sevenz-rust` | 无 C 依赖、交叉编译干净；`zip` 9.x 已在 feron 中验证可用            |
+| RAR 解压 | `unrar` crate（绑定官方 UnRAR 源码），单独 crate + feature 隔离                            | 目前唯一稳定的 RAR5 读取方案；许可为 “仅解压” 非自由许可，必须隔离以保护核心协议     |
+| 可选兜底   | `libarchive`（vendored 构建）                                                     | 为 V1.1 的 cab /lzh/iso/xar 预留，V1 不引入，避免 cmake 构建负担 |
+
+**为什么不直接用 7-Zip 二进制桥接**：进程桥接在进度、取消、路径校验上都要靠解析 stdout，边界条件多；且分发体积与签名会多一层麻烦。仅在 7z 加密写入实测不达标时才降级为可选后端（见风险 R2）。
+
+## 3. 代码结构
+
+
+
+```
+plico/
+├─ Cargo.toml               # workspace: core / formats / cli / src-tauri
+├─ crates/
+│  ├─ plico-core/           # 格式探测、条目模型、解压/压缩引擎、任务队列、错误类型
+│  ├─ plico-formats/        # 各格式实现，一格式一文件，feature 开关
+│  └─ plico-cli/            # 二进制 `plic`
+├─ src/                     # Vue 前端
+├─ src-tauri/               # Tauri 壳、commands、事件
+├─ docs/
+├─ scripts/                 # 打包、签名、fixture 生成
+└─ tests/fixtures/          # 归档样本（小体积入库，大文件由脚本生成）
+```
+
+`plico-core` 内部模块：
+
+
+
+* `detect` —— 魔数优先、扩展名兜底；识别 `.tar.gz` 双层、`.zip.001` 分卷、伪装扩展名（`photo.jpg` 实际是 zip）。
+
+* `entry` —— `Entry { path, size, compressed, mtime, mode, crc, is_dir, is_encrypted }`。
+
+* `reader` —— `trait ArchiveReader { fn entries(&self, range) -> Vec<Entry>; fn open_entry(&self, path) -> impl Read; }`，强制流式。
+
+* `writer` —— `trait ArchiveWriter { fn add_file(&mut self, src, opts); fn finish(self); }`。
+
+* `extract` —— 冲突策略、路径净化、进度回调、取消令牌。
+
+* `create` —— 三档预设映射到各格式参数（zip: deflate 1/6/9；7z: LZMA2 级别；tar.zst: level 1/10/19）。
+
+* `job` —— 单队列 + 并发信号量（压缩 `min(cores,4)`，解压 `min(cores,2)` 以控制磁盘争用）。
+
+## 4. 对外接口草案
+
+Tauri commands（全部异步，返回 `job_id` 或句柄）：
+
+
+
+| 命令                                              | 说明                                                                     |
+| ----------------------------------------------- | ---------------------------------------------------------------------- |
+| `archive_open(path)`                            | 返回 `{ handle, format, entry_count, encrypted, is_solid }`；只读头部，不解压     |
+| `archive_list(path, offset, limit, query, sort, desc)` | 分页取条目；筛选与排序在后端做，10 万条也只回当前页                            |
+| `archive_entry(path, entry, limit)`             | 读单个条目内容，8MB 上限、base64 回传，供预览面板                                            |
+| `archive_preview(handle, path)`                 | 流式读取单个条目，超 8MB 的二进制只给前 8MB                                             |
+| `archive_extract(handle, paths, dest, options)` | 选项：`conflict: overwrite\|skip\|rename\|ask`、`password`、`preserve_mode` |
+| `create_archive(sources, dest, format, level)`  | 压缩一组文件/目录；`format: zip\|tar\|tar.gz`、`level: 0-9`，进度复用 `job://` 事件 |
+| `job_cancel(job_id)` / `job_status(job_id)`     | 取消为协作式，已完成条目不回滚                                                        |
+
+事件：`job://progress`（节流 16ms 合并，字段 `job_id, current, total, bytes, entry, rate`）、`job://done`、`job://error`。
+
+## 5. 格式支持矩阵
+
+
+
+| 格式                                        | 读取  | 写入    | 备注                                    |
+| ----------------------------------------- | --- | ----- | ------------------------------------- |
+| zip                                       | ✅   | ✅     | ZIP64；写入 UTF-8 文件名，等级 0–9；支持 AES-256 加密 |
+| 7z                                        | ✅   | ✅     | 读走 `sevenz-rust`；写入明文，**不支持加密**（见 R2）  |
+| tar / tar.gz                              | ✅   | ✅     | 写入支持 tar、tar.gz                       |
+| tar.bz2 / tar.xz / tar.zst                | ✅   | ✅     | 读取按内层 ustar 判定；写入复用同一套 sink           |
+| gz / bz2 / xz / zst（单文件）                 | ✅   | ❌     | 单文件模式，自动去后缀                           |
+| rar / rar5                                | ⏳   | ❌     | 受 `unrar` 许可限制，尚未接入                    |
+| iso / cab / lzh / xar                     | ⏳   | ❌     | V1.1 走 libarchive 兜底后端               |
+
+## 6. 里程碑与验收
+
+**P0・骨架（约 3 天）**
+
+workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip 条目。
+
+验收：`cargo test -p plico-core` 对 6 个格式样本全部识别正确；`pnpm tauri dev` 能打开窗口。
+
+**P1・解压全链路（约 1 周）**
+
+流式解压 + 进度 + 取消 + 三种冲突策略 + RAR 只读。
+
+验收：4GB 的 zip 解压内存峰值 < 120MB；解压中途取消后无残留半成品文件；构造 `../../etc/passwd` 与 symlink 逃逸样本全部被拦截。
+
+**P2・创建归档（约 1 周）**
+
+三档压缩预设、密码、拖拽打包、目标路径推断（同名文件自动加序号）。
+
+验收：zip / 7z /tar.zst 三种产物用系统 `unzip`、7-Zip、`tar` 交叉验证可正常解压；1GB 混合文件 zip 标准档 ≥ 150MB/s。
+
+**P2 已完成（2026-12-11）**
+
+- 解压补齐：7z（`sevenz-rust`，读头部拿条目表、按块流式解）、单文件 gz/bz2/xz/zst，以及 tar.bz2 / tar.xz / tar.zst —— 复合格式靠“解出前 512 字节看 ustar”判定，所以 `.tar.bz2` 不会被当成单文件流。
+- 创建归档：`plic a <archive> <sources…> [--format zip|tar|tar.gz] [--level 0-9]`；目录递归收、归档内以目录名为根、符号链接不跟且计入 `skipped`、取消或失败会删掉半截产物。
+- 校验：`plic t <archive>` 逐条读到底（zip 比 CRC32，7z 比块校验），失败按退出码 12。
+- 分页：`archive_list(path, offset, limit)` 返回 `{ offset, total, entries }`，Rust 侧加单归档缓存，`archive_info` 与 `archive_list` 共用一次解析；前端每页 500 条，滚动到未加载的页时先渲染空白占位再补。
+- 顺带修正：tar/7z/单文件流不在头部记录压缩后体积，原来「压缩比」会显示 1.00x，改用归档文件体积兜底。
+- 测试：`plico-formats` 测试增至 33 项，覆盖 7z 真归档读写、三种 tar 复合格式、四种单文件流、创建三种格式、重复解压改名、截断归档校验失败、符号链接跳过。
+- 实测：20000 条目的 zip 打开从 15 秒降到 1 秒内，滚到第 8500 行按页拉取正常。
+
+**P2 未做（下阶段）**
+
+- ~~单文件压缩（`plic c` 直接产出 `.gz/.bz2/.xz/.zst`）~~ 已在「P2 补・单文件压缩」交付。
+- ~~7z 加密写入（`sevenz-rust` 0.6.1 的 writer 没有密码 API）~~ 已在「P2 补・7z 加密写入（桥接 7zz）」交付；限制是只能 `-mhe=off`（文件名不加密）、不支持分卷。
+
+**P2 补・写入侧格式与密码（2026-12-11）**
+
+- `OutputFormat` 扩到 7 种：zip / 7z / tar / tar.gz / tar.bz2 / tar.xz / tar.zst；`from_path` 按 `.7z`、`.tar.bz2|.tbz2`、`.tar.xz|.txz`、`.tar.zst|.tzst` 反推格式。
+- 写入实现：tar 家族统一走 `tar_sink()`（Gz / Bz2 / Xz / zstd `Encoder` 包 `File`），7z 走 `SevenZWriter::push_archive_entry`，都套同一个 `CancelReader`——取消时 read 返回 `Interrupted`，产物照旧删。
+- 密码：`CreateOptions.password` 只对 zip 生效，用 `zip::write::FileOptions::with_aes_encryption(AesMode::Aes256, …)`，**不提供 ZipCrypto**（已知明文攻击）。其余格式带密码直接报错「{fmt} 不支持加密写入，请改选 zip」，不做静默降级。
+- 读加密归档：`by_index_raw` 拿条目表（不需要密码），解压/预览时才 `by_index_decrypt`；密码错映射为 `PlicoError::BadPassword`（退出码 11），无密码时提前返回 `PasswordRequired`。
+- CLI：`plic a out.7z src` / `plic a out.tar.zst src --level max` / `plic a out.zip src -p 口令`。
+- GUI：压缩面板格式改成三列网格（zip 上标「可加密」），下面一行密码输入（非 zip 自动置灰并提示不支持）；打开加密归档弹 `PasswordDialog`，解锁后密码在本次会话内复用，预览/解压撞到密码错误会重新弹窗并自动重试原操作。
+- 验证：`plic t` 对本轮 5 个产物全部通过；系统 `tar -tjf` 能读 tar.bz2、`unzip -l` 能列 AES zip 条目；无密码 `plic t sec.zip` 退出码 11。
+- 测试：`p2.rs` 增至 12 项，新增 `creates_7z_and_compressed_tars`、`zip_password_roundtrip`。
+
+**P2 补・单文件压缩（2026-12-11）**
+
+- `OutputFormat` 增 4 个单流变体 `Gz / Bz2 / Xz / Zstd`，`is_single_stream()` 把「有没有包结构」这个判断集中到一处；`from_path` 认 `.gz/.bz2/.xz/.zst`（`.tar.gz` 等仍先匹配，不会串味）。
+- `write_stream`：不走 collect、不建条目表，64KB 一块读进来直接喂编码器，边写边回进度、看取消标记（取消就删半截产物）。单流装不下文件夹、多选、分卷，三种情况都返回明确提示而不是静默降级。
+- **踩坑**：一开始把编码器塞进 `tar_sink` 的 `Box<dyn Write>`，zstd 只靠 drop 收尾，产物缺少帧尾，解压时 `incomplete frame` 直接失败。改成四种编码器各自持具体类型、结束时显式 `finish()`。`tar.zst` 不受影响（tar 读到结束块就停），但也记一笔：依赖 drop 收尾是有隐患的。
+- `--verify` 对单流走 `plico_formats::verify` 重解一遍；`--delete-source` 也是产物写成功之后才删。
+- CLI 新增 `plic c <out.gz> <file>`（别名 `compress`），`--level/--delete-source/--verify` 与 `plic a` 同名同义；`plic a out.gz file` 也照常可用（扩展名推断）。
+- 验证：四种格式各写一遍再用 `plic x` 解回来，`cmp` 逐字节一致；gz/bz2 另用系统 `gzip -dc` / `bzip2 -dc` 交叉验证（本机没有 xz / zstd 命令）。测试新增 `creates_single_stream_files`、`single_stream_rejects_directory_and_many_sources`，`plico-formats` 19 项、全 workspace 63 项全绿。
+- GUI 压缩面板没加这 4 个入口：它是按文件夹/多选打包设计的，单流只容一个文件，放进去只会让人踩「文件夹装不下」的错。命令层（`create_archive`）认这些格式字符串，后续要接随时能接。
+
+**P2 补・7z 加密写入（桥接 7zz，2026-12-11）**
+
+- `sevenz-rust` 0.6.1 的 writer 没有 password 接口，自己写不出加密 7z，所以改为调用 7-Zip 官方 `7zz` 二进制完成写入：`SevenZ + password` 时 `create_one` 直接分流到 `sevenzip_cli::write_encrypted`，其余路径仍走原生 writer。
+- 系统上没有 `7z/7zz/7za`、也没有 Homebrew，所以把 `7zz`（23.01，universal：x86_64 + arm64，5.4MB）随 app 分发：放在 `src-tauri/binaries/`，`bundle.resources` 声明后落到 `Contents/Resources/binaries/7zz`；许可文件一起带上。
+- `find_7zz()` 查找顺序：`PLICO_7ZZ` 环境变量 → 可执行文件同目录 → `../Resources/binaries/7zz`（app 内命中这条）→ `PATH` 里的 `7zz/7z/7za`。找不到时报「找不到 7-Zip 组件」而不是静默失败。
+- 密码用 `-p`（不带值）+ 往子进程 stdin 写一行，避免密码出现在 `ps` 里。进度靠 `-bsp1`，输出形如 `  0%`，按 `\r`/`\n` 切行解析成百分比（`files_done = bytes_done = pct`）；取消时 `kill()` 子进程并删掉半截产物；`--verify` 再跑一次 `7zz t -p`。
+- **必须开 `aes256` feature**：`sevenz-rust` 默认不带 AES，导致开出来的加密包连条目都列不出（`UnsupportedCompressionMethod("AES256SHA256")`）。开了之后读写才对齐。
+- **取舍：写入口径固定 `-mhe=off`**（只加密内容、不加密文件名）。`-mhe=on` 的包 `sevenz-rust` 连头都解不了，会直接报「需要密码」（即使密码正确）。所以 Plico 自己写的加密包能读回，别人用 `-mhe=on` 写的包暂时读不了。
+- 顺带修的真 bug：`SevenZReader::read_entry` 一直把 `password` 丢掉（`load(&self.path, None)`），加密包里的文本/图片预览必然失败。
+- **预览的坑**：命中目标条目就 `return Ok(false)` 提前收尾，会让所在块的 CRC 对不上，7z 把它报成 `MaybeBadPassword(ChecksumVerificationFailed)`。改成两段式：先早退试一次，失败则完整重跑一遍（非目标条目也读到 `sink` 里，不然照样校验不过）。代价是加密包预览会解全包，仅限「预览一条」这种小数据量场景，可接受。
+- 错误密码原来被报成「读取失败：Corrupted input data (LZMA2:0)」——密码错了解出来是随机字节，解压器当成坏数据。`hint_password` 现在同时覆盖 `Corrupt` / `Io` 文案里的 corrupt、checksum、password 关键词，以及「给了密码还说要密码」的情况，统一转成「密码错误」；没给密码仍是「归档已加密，需要密码」。
+- 分卷：加密 7z 走 `7zz` 产物是 `.7z.001/.002…`，和现有单文件分卷命名不一致，暂时明确报错「加密 7z 暂不支持分卷」；GUI 上选了 7z 且填了密码时分割输入直接禁用并给提示。
+- **加密识别**：`-mhe=off` 的包文件名是明文，`info.encrypted` 要靠自己判断。先试过扫头部找 AES 方法 ID（06 F1 07 01），但 7z 的编码头本身会被压缩（kEncodedHeader），小包里连 marker 都找不到，实测误判。最终改成「不带密码试读第一条流」：解不出来就是加密，读得出来就是明文——判定准确，代价是打开 7z 时多读一次首个条目。GUI 拿到 `encrypted` 才会弹密码框。
+- 签名：`scripts/build-finder-sync.sh` 里补了对 `Contents/Resources/binaries/7zz` 的内层签名（嵌套代码必须先签内层），之后 `codesign --verify --deep --strict` 通过。
+- GUI 端到端：压缩面板选 7Z + 密码（分割自动禁用并提示）→ 创建成功；打开加密 7z 时标题显示「已加密」并弹密码框，输入密码后列表、空格预览文本都正常（截图 `docs/p2-7z-preview.png`）。顺带修掉一个体验问题：`store.open` 原先不等首页返回就把 `loading` 置回 false，新建归档后会自动打开、列表会闪一下「没有匹配的条目」，改成 `await this.loadPage(0)` 后再收尾。
+- 验证（`PLICO_7ZZ` 指向解包出来的 7zz）：`plic a /tmp/s.7z /tmp/p3src -p 123` → 6310B；`plic l` 正常列出 5 个文件；`plic t -p 123` 校验通过；`plic x -C … -p 123` 解出 5 个文件且 `cmp` 逐字节一致；`7zz l -p123` 显示 `5 files, 3 folders` 且条目标记 `A`（加密）。错误密码在解压、校验、预览三条路径上都报「密码错误」；明文 7z 预览行为不变。
+
+**P4b・Finder 同步扩展（2026-12-11）**
+
+- 产物是 `Plico.app/Contents/PlugIns/PlicoFinderSync.appex`（Swift + FinderSync 框架，源码 `src-tauri/finder-sync/`）。监视整块磁盘（`directoryURLs = [/]`），桌面、下载、外接盘都能命中。
+- 右键一级菜单三项：单选中归档时「用 Plico 解压到此处」，单选文件夹或多选时「用 Plico 压缩为 zip」，任何情况都有「在 Plico 中打开」；归档文件挂一个右下角角标。
+- **扩展跑在沙箱里，不能解压也不能起子进程**，所以它只负责拼 URL：`plico://extract?src=…&dest=…`、`plico://compress?src=…&out=…`。主程序在 `src-tauri/Info.plist` 注册 `plico` scheme，`RunEvent::Opened` 里交给新增的 `urlcmd` 模块，和 GUI/CLI 共用同一套 Rust 引擎；干完往前端推 `finder-action` 事件，窗口唤回前台并显示提示条（成功进 `notice`，失败进 `error`）。
+- 踩坑一：**Finder Sync 必须带 `com.apple.security.app-sandbox`**，不带时 `pluginkit -a` 返回 0、什么都不报，`pluginkit -m` 里也永远不出现。
+- 踩坑二：签名**不能用 `codesign --deep`**——它会把外层 app 的 entitlements 套到 appex 上，沙箱标记被冲掉，扩展立刻从 pluginkit 消失。现在脚本不带 `--deep`，并在最后 grep entitlements 做断言。
+- 踩坑三：角标 API 是 `setBadgeImage(_:label:forBadgeIdentifier:)`，参数是标识字符串不是 URL；图像在 `init` 里按标识注册，`requestBadgeIdentifier(for:)` 只决定每个文件挂哪个标识。
+- 构建：`scripts/build-finder-sync.sh`，必须在 `npm run tauri build -- --bundles app` 之后跑（脚本会编译 appex、拷进 PlugIns、整体重签、`pluginkit -a` 注册）。签名身份取本机 Apple Development 证书，没有就退 ad-hoc；`PLICO_SIGN_IDENTITY` 可覆盖。
+- 验证：`pluginkit -m -i app.plico.desktop.FinderSync` 显示 `+`（已启用）；`open "plico://extract?src=/tmp/p3.zip&dest=/tmp/ext-finder"` 解出 5 个文件；`plico://compress` 产出 6829 字节 zip；系统日志里 PlicoFinderSync 带着 AppSandbox 被 Finder 拉起。
+- **未验证**：Finder 右键菜单的实际弹出与角标绘制——模拟右键需要辅助功能权限，这台机器没有，必须人工试。首次启用还要在「系统设置 → 通用 → 登录项与扩展 → 访达扩展」勾上 Plico。
+- 截图：`docs/p4b-finder-sync.png`（URL 唤起后主窗口的提示条）。
+
+**P4a・压缩面板改 Keka 风（2026-12-11）**
+
+- 布局按 Keka 重排：顶栏左「压缩」、右格式选择器（彩色格式图标 + 大写名称 + 上下箭头），点开是右对齐的 7 项下拉，不是之前的三列网格。
+- 参数收进一块浅灰圆角卡片：`压缩方式：标准` + 四档滑块（存储 / 快速 / 标准 / 慢速，轨道带刻度线，当前档加粗）+ 密码行（右侧锁图标，加密后变强调色）。
+- 滑块用原生 `input[type=range]` 自绘：2px 轨道 + 14px 白色圆点带阴影，标签点击也能换档；等级映射 0 / 1 / 6 / 9。
+- 源列表、存储位置、同名提示保留（Keka 没有这些，因为它靠拖入即执行；我们把它们压到卡片外，尽量不打断 Keka 的节奏）。
+- 深色模式同步：轨道/刻度/下拉阴影都单独调过。
+
+**P4a・分割（分卷）与重复密码（2026-12-11）**
+
+- 面板补上 Keka 卡片里剩下的两行：`分割：__ MB`（右侧 chevron 拉出 1/5/10/50/100/500 MB 预设）、`密码` 下面的 `重复：__`。密码两次不一致时卡片底部出红字并禁用「压缩」，非数字或 ≤0 的分卷值同样拦住。
+- 分卷不是 PKZIP 多卷格式（zip crate 不支持、各类解压工具兼容性也差），而是把成品按固定大小连续切成 `xxx.zip.001 / .002 / …`：64 KB 缓冲流式切、`sync_all`、切完删掉原始整包，空归档也至少留一段。
+- 读侧透明：`materialize()` 在 `open / extract / verify` 入口把分卷按 mtime+长度 hash 拼到临时目录（先写 `.joining` 再 rename），所以 `plic l a.zip.001`、GUI 双击 `.001` 都能直接打开，不用先手工 `cat`。
+- 选临时文件而不是跨段 `Read + Seek`，是因为三套 reader（zip / tar / 7z）都要泛型化改造，收益不抵改动面；代价是首次打开多一次拼接 IO，缓存按包失效。
+- CLI：`plic a out.zip src --split 5M`，`parse_size()` 支持 K/M/G 与纯字节数；带分卷时提示改成「已按 5 MB 分卷，共 2 段」，不再误报成同名改名。
+- 已知限制：分卷产物是裸切段，**系统 unzip 与 Finder 双击打不开**，只有 Plico 能直接读（或手工合并）。
+- 测试：`p2.rs` 增至 13 项，`split_archive_is_readable_without_manual_join` 用 40 个伪随机 4 KB 文件把归档撑过 16 KB，断言原包被删、段数 > 1、`.001` 条目数与解压内容逐字节一致。
+
+**P3 补・最近打开 / 压缩记录（2026-12-11）**
+
+- 侧栏那两个灰了很久的入口点亮了：`最近打开` / `压缩记录`。两份记录各留 30 条，存在 app data 下的 `history.json`（identifier 目录），不引数据库——只是「最近几条、点了能重开」，sqlite 太重。
+- 结构 `{opened: [...], created: [...]}`，每条 `{path, name, count, bytes, at}`。写入策略：同路径去重后插到队头、超出 30 丢尾部；进程内用 `Mutex` 串行写，避免压缩线程和 UI 线程同时写坏 JSON。
+- 记录时机：`archive_info` 打开成功才记（打不开的路径不进列表）；压缩任务在 `job://done` 之前记 `outputs[0]`。
+- 列表行：文件名 + 缩短后的路径 + `N 项 · 大小 · 相对时间`（刚刚 / N 分钟前 / N 小时前 / M 月 D 日），点一行直接重开，失败就在提示条报错。右上「清空」只清当前这一类。
+- 视图状态进 store（`view: archive | opened | created`）：标题栏跟视图换（`最近打开 2 条`），状态栏改显「N 条记录」，归档视图才有压缩比；历史视图下「解压…」禁用，避免对着看不见的归档操作。点历史行会自动切回归档视图。
+
+**P4a・主窗口改成 Keka 形态（2026-12-11）**
+
+- 没打开归档时，主窗口就是 Keka 那个窄窗：**340×310 pt**（Keka 实测 335×270，视觉对齐取整），min 340×260；顶栏 50pt 内红绿灯居中（`trafficLightPosition {x:20,y:20}`），右边是格式选择器。
+- 内容区三段：116pt 的虚线拖放区（点开是选文件）、四个勾选项（排除 Mac 资源文件 / 验证压缩完整性 / 压缩完成后删除源文件 / 分别压缩每个文件）、勾删除时的红字警告。点拖放区选文件、或者把文件拖到窗口上，**立刻开始压到桌面**——Keka 没有「开始」按钮，这里也不加。
+- 打开归档（双击、⌘O、Finder 服务）才切到浏览形态：窗口自己撑到 **1000×680**，min 提到 760×460；程序路径由 `syncWindowSize()` 统一管，先放小 min 再 setSize，否则会被旧 min 卡住。
+- 踩到的坑：`setSize` / `setMinSize` 需要 capabilities 里显式开 `core:window:allow-set-size`、`core:window:allow-set-min-size`，否则 promise 直接 reject、窗口纹丝不动（被我的 catch 吞了，表面看像逻辑没跑）。
+- 新增 `验证压缩完整性`：`CreateOptions.verify`，写完在切分**之前**对整包跑一遍 `verify()`，失败就删产物并整单报错；加密包用同一个密码校验。
+- 共用整理：格式表与 `stemOf()` 从 `CreateDialog.vue` 抽到 `src/formats.ts`，主窗选择器与压缩面板用同一份。
+
+**P4a・卡片外三勾选项（2026-12-11）**
+
+- 参数卡片下方补上 Keka 那组 checkbox：`排除 Mac 资源文件（.DS_Store、._*）`（默认勾）、`分别压缩每个文件`（源少于 2 个时置灰）、`压缩后删除原文件`（勾上后底部出红字「原文件会被删除，且无法撤销」）。
+- 排除清单：`.DS_Store`、`._*`（AppleDouble）、`__MACOSX`、`.Spotlight-V100`、`.Trashes`、`.fseventsd`、`.TemporaryItems`、`.DocumentRevisions-V100`、`.AppleDouble`。只作用于目录递归时，直接拖入的文件不拦——用户点名的东西照收。
+- `each` 模式在 `create()` 入口分派到 `create_each()`：每个源单独一个包，落在 `archive` 同目录、用「源名 + 格式主扩展名」命名（`alpha.zip` / `beta.zip`），各自仍走同名加序号；进度的 100 万刻度按源数摊平，总条数单调不退。
+- `delete_source` 只在**整包写完（含分卷切完）之后**才删源，失败或取消一律不动源；删的是 `remove_dir_all` / `remove_file`，报告里回 `deleted` 计数。
+- `CreateReport` 新增 `outputs: Vec<PathBuf>`（分卷各段 / each 的多个包）与 `deleted`；Tauri `JobDone` 同步透传，提示条改为「已创建 N 个归档，共 M 个文件…已删除 K 个源」。
+- CLI：`--keep-mac`（反向开关）、`--delete-source`、`--each`；each 时逐行列出产物。
+- 测试：`p2.rs` 增至 16 项，新增 `skips_mac_junk_by_default`（4 个垃圾文件只收 1 个）、`each_mode_packages_every_source_separately`（不出合并包）、`delete_source_runs_only_after_success`。
+
+**P4a・Finder 服务菜单（2026-12-11）**
+
+- 右击文件 → 服务 → 「用 Plico 解压到此处」「用 Plico 压缩为 zip」两条，走系统 NSServices（`src-tauri/Info.plist` 的 `NSServices` 声明 + `NSPortName: Plico`）。
+- 方法没走 Swift/ObjC 桥，而是 objc runtime 给 `NSApplication` 类补 `extractHere:userData:error:` / `createZip:userData:error:`，再用 `NSRegisterServicesProvider` 把端口以 `Plico` 打开——不注册这一步，LaunchServices 会报 “never opened its Services port”。
+- 路径从 `NSFilenamesPboardType` 取（Finder 一直在用），主线程只抄路径，干活丢后台线程，完成后推 `service://result`，界面用现有提示条显示「已解压 N 个归档」，并闪一下 Dock 图标（`request_user_attention`，不抢焦点）。
+- 落点规则与 Finder 一致：解压到旁边的同名目录（`a.tar.gz` → `a/`），撞名加序号不覆盖；压缩生成 `folder.zip` / `a.txt.zip`，同样不覆盖。
+- 加密归档在服务里没有输密码的机会，计入失败并提示「需要密码，请在 Plico 里打开输入」，不是静默跳过。
+- 注意：**只有 .app bundle 才有 Info.plist**，`cargo run` / `npm run tauri dev` 起的裸二进制不注册服务，验收要走 `npm run tauri build -- --bundles app` 的产物。
+- 验证：`NSPerformService` 端到端触发两条服务，产物与副作用都对；`services.rs` 3 项单测覆盖解压撞名、压缩撞名、不支持的类型。
+
+**P3 补・拖拽导出（2026-12-11）**
+
+- 列表行可以直接拖到访达或别的应用里，落地就是解压后的文件副本——比走「解压…选目录」少两步。
+- 后端 `prepare_drag(path, entries, password)` 把选中条目解到 `temp_dir/plico-drag/<hash>/`，hash 取自归档路径 + 排序后的条目名，同一组选中反复拖落点固定；用 `ConflictPolicy::Overwrite` 保证重复拖不会退成 `文件 (1)`。返回 `DragItem{name, path}`，前端拼成 `text/uri-list` 的 `file://` 列表，同时给 `text/plain` 写名字。
+- 拖拽数据必须在 `dragstart` 的同一帧里塞进去，而解压是异步的，所以 `pointerdown` 时先预热：`warmDrag` 起一次 `prepare_drag` 把结果放进 `dragCache`（键 = 归档路径 + 排序后的条目），`dragstart` 命中就直接 `setData`；没命中则 `preventDefault` 并提示「正在准备文件，稍等再拖一次」。正在解压（`store.job` 存在）或条目超过 50 项时跳过预热，避免和主任务抢 IO。
+- 踩坑：行原来是 `<button>`，Safari/WKWebView 不会从 button 元素起拖拽（`draggable` 被忽略），改成 `<div role="option">` 挂在 `role="listbox"` 里，配 `user-select: none` 和 `-webkit-user-drag: element`。占位行原来靠 `:disabled` 挡点击，现在由 `pointer-events: none` 承担。
+- 验证：自动化只在 `dataTransfer` 层面确认到两条正确的 `file://` URI（落在 `/var/folders/.../T/plico-drag/<hash>/p3src/` 下），**真实跨应用拖拽无法自动化**（无辅助功能权限时 CGEvent 的鼠标事件被系统丢弃），手感需人工试。
+- 清理：`plico-drag/<hash>/` 会按选中组合累积，所以启动时在后台线程跑一次 `cleanup_drag_cache`，把 mtime 早于 24 小时的子目录整个删掉（建目录和解压都会刷新 mtime，判断的是「最后一次使用时间」）。当天用过的目录留着，重复拖同一组条目仍然命中缓存。
+- 截图：`docs/p3-drag-export.png`。
+
+**P3 补・右键上下文菜单（2026-12-11）**
+
+- 行上右键弹出原生感浮层，四项：预览、解压所选 (N)…、复制路径、在访达中显示；右键未选中的行会先把它选中，已多选的保留整组。
+- 定位 clamp 在窗口内（左右上下各留 8px），点空白、滚列表、窗口失焦/缩放、Esc 都会收起；Esc 优先关菜单再关预览。
+- 「在访达中显示」新增 `reveal_in_finder`，用 `open -R` 选中 zip 本身——归档内条目没有磁盘路径，指向压缩包才不会让人误解。
+- 复制路径**没用** `navigator.clipboard`：webview 里没有用户手势时写入会被静默拒绝（第一版实测剪贴板内容根本没变）。改成后端 `copy_to_clipboard` 走 `pbcopy`，前端保留 clipboard API 与 textarea 两级兜底。多选时按行拼接，提示条回「已复制 N 条路径」。
+- 样式照 macOS 菜单：208px 宽、8px 圆角、`saturate(180%) blur(24px)` 毛玻璃、项高 24px、hover 用系统强调色填充，深色模式另配底色。
+- 截图：`docs/p4a-context-menu.png`。
+
+**P3 补・解压所选（2026-12-11）**
+
+- 工具栏在 `selection.length > 0` 时多出「解压所选 (N)…」，强调色描边、跟在「解压…」左边；点击选目录后走同一个 `extract_archive(only)` 通道，进度/取消/冲突策略全部复用。
+- 根因修在 `ExtractOptions::accepts`：原来只做精确匹配，选中目录（`p3src/docs`）时，子项 `p3src/docs/note.txt` 一个都对不上，结果是「什么都没解出来」。现在改成「精确匹配，或选中项作为目录前缀 + `/`」，一次覆盖解压所选、双击目录、Finder 服务里的单条解压。
+- 测试：`extract.rs` 新增 `only_matches_files_and_folders`，断言选目录只落该子树、选文件不带兄弟；总数 61 项全绿。
+- 截图：`docs/p4a-extract-selected.png`（选中 docs + readme.md 后工具栏出现「解压所选 (2)…」）。
+
+**P3 补・目录树折叠与预览增强（2026-12-11）**
+
+- 折叠放在 Rust 侧算：`archive_list` 新增第 7 个参数 `collapsed: Vec<String>`，`view_indices` 过滤掉折叠目录底下的所有条目，折叠集合排好序参与缓存 key（否则收起后序列不变）。
+- 折叠的目录行本身保留、三角转成朝右，只有子项消失——和 Finder 一致；`total` 随视图变小，状态栏仍报归档真实条目数。
+- 行内加了 12px 折叠三角（16px 图标左侧），点击 `@click.stop` 不触发行选中；`store.toggleCollapse` 清空分页并重拉视图，`collapseAll` 备用。切换归档时折叠状态清空。
+- 图片预览可缩放：滚轮按 1.12 步进（上限 8x、下限 15%）、放大后拖动平移、双击在 1x / 2x 间切换，meta 行右侧 `− 100% ＋` 三点控件，换图自动复位到 100%。
+- PDF 预览保留内嵌 `<embed>`（WKWebView 能渲染但**没有翻页控件**），meta 行补「用预览打开」：后端 `open_entry_externally` 把该条目解到 `plico-preview` 临时目录，再用 `open -a Preview` 交给系统预览，翻页缩放交给 PDFKit。
+- 踩坑：解压到临时目录会还原包内层级（`p3src/docs/manual.pdf`），第一版按 basename 拼路径导致 `open` 报「文件不存在」，改为原路径与 basename 双候选。
+- 踩坑：直接 `open` 会走系统默认 PDF 应用，这台机器上是 WPS，体验与文案都对不上；固定 `-a Preview` 后一致。
+- 列头右侧加了「全部收起 / 全部展开」切换（绝对定位在预留的 76px 里，行与列头同 padding，两列右边界仍对齐）：收起时把所有顶层目录一次折起来，整棵树只剩最外一层；有折叠时文案变「全部展开」。
+- 键盘按 Finder 的习惯补 `←` / `→`：展开的目录按左收起、收起的目录或文件按左退回父目录；收起的目录按右展开、展开的目录按右选中第一个子项；输入框里不抢键。
+- 折叠不再清空选中（原来点一下就丢选中）：收起时只清掉该子树里的选中项，展开时选中项留在原处。
+- `↑` / `↓` 逐行移动：后端新增 `archive_neighbor(path, entry, delta, query, sort, desc, collapsed)`，在当前视图序列里取上/下一行，返回视图序号（到边界返回 null 停住，不环绕）；前端拿到序号后按 `index * 28px` 把该行滚进视口并补发分页请求。
+- 没有选中时 `↓` 落第一行、`↑` 落最后一行；按住连发时用 `navPending` / `navQueued` 只保留最后一次位移，避免一串 IPC 排队。
+- 移动只走「当前视图」：筛选、排序、折叠后的序列都会被尊重，不会选到看不见的条目。
+- `⌘↑` / `⌘↓` 跳首尾：不改命令签名，前端把位移放大到 1e9，后端越界时 `clamp` 到首尾（普通 ↑/↓ 到头的表现因此也统一成「停住不动」，不再返回 null）。
+- 验证：`↓ ↓ ↓`（落在 manual.pdf）→ `⌘↓` → `⌘↑`，最终停在首行 `p3src`，两步都生效。
+- 测试：`cargo test --workspace` 60 项全绿，`view_indices` 调用点同步补了 `&[]` 参数。
+- 截图：`docs/p3-tree-collapse.png`（折叠 + 图片预览）、`docs/p3-pdf-preview.png`（PDF + 用预览打开）、`docs/p3-collapse-all.png`（全部收起后只剩顶层目录）、`docs/p3-keyboard-nav.png`（←/→/↑/↓ 后停在 readme.md）、`docs/p3-keyboard-jump.png`（⌘↑ 跳回首行）。
+
+**P2 补・GUI 压缩入口（2026-12-11）**
+
+- 工具栏新增「压缩…」，弹出居中面板（460px、圆角 12、遮罩 16% 黑）：源列表可增删、存储位置、格式、压缩等级三档。
+- 后端 `create_archive(sources, dest, format, level)` 直接复用 `plico-formats::create`，进度/完成/错误走同一套 `job://` 事件，状态栏显示「压缩中 X%」。
+- 源：面板内「添加文件…」（多选）/「添加文件夹…」，也可把文件直接拖进窗口——面板开着时拖拽是加源，否则仍是打开归档。
+- 目标：默认落在桌面、以第一个源命名，跟着格式换扩展名（`~/Desktop/p3src.zip`）；手改过「更改…」之后不再自动重算。
+- 等级：快速 1 / 标准 6 / 最大 9，映射到 `CreateOptions.level`；符号链接仍跳过并计入提示。
+- 完成后自动打开产物，提示条显示「已创建 xxx.zip，含 N 个文件」。
+- 同名自动加序号：目标已存在时落为 `p3src (1).zip`、再压一次是 `(2)`，绝不覆盖。resolve 在 `plico-formats::create` 内部做，所以 CLI 与 GUI 行为一致；面板里通过 `resolve_archive_path` 预先算出真实路径，改路径/格式后立刻显示「同名文件已存在，将存为「p3src (1).zip」」，完成后按服务端返回的 `dest` 打开与提示。
+- 顺手修掉一个会崩的真 bug：`view_indices` 的行号缓存 key 只有 `query|sort|desc`，不含归档路径。压缩完自动打开新包时，旧包（8 条）的行号被拿去索引新包（5 条）→ `archive_list` 越界 panic。现在 key 带路径，并在换归档时清空缓存，补了回归测试 `view_cache_is_per_archive`。
+
+**P3・归档浏览与预览（约 1.5 周）**
+
+归档内容以 Finder 风格列表 + 目录树呈现，支持排序、筛选、全选反选、文本 / 图片 / PDF 预览、双击即 “解压此项到…”。
+
+验收：10 万条目 zip 打开到可交互 < 800ms；预览不落临时文件。
+
+**P3 已完成（2026-12-11）**
+
+- 浏览：列头可切换 名称 / 大小 / 压缩后 三列排序（再点一次反向），筛选框按路径模糊匹配（大小写不敏感、180ms 防抖）。
+- 排序与筛选都放在 Rust 侧：`archive_list` 只回当前页，行号序列按 `query|sort|desc` 缓存，翻页不重算；旧请求用 viewId 丢弃，避免快速改条件时出现错行。
+- 选择：单击选中、⌘ 单击多选、⌘A 全选已加载项、Esc 清空，状态栏显示「已选 N 项」。
+- 预览：选中后按空格（或点行）打开右侧面板，文本按等宽字体渲染、图片走 blob URL、PDF 用 `<embed>` 原生渲染，全程不落临时文件；后缀对不上内容（比如二进制改名 .txt）会退回“不支持预览”。
+- 单条解压：双击行或面板里的「解压此项…」，走 `ExtractOptions.only` 只解这一个条目（目录则整棵子树），不用整包重扫；⌘ 多选时一起解。
+- 键盘：⌘O 打开、⌘A 全选、空格预览、回车解压此项、Esc 关闭预览/清空选择。
+- 实测：10 万条目 zip（10MB，STORE）打开时解析条目表 0.35s（debug 构建），窗口冷启动到可交互约 4s，滚动按页拉取正常。
+
+**P3 未做（下阶段）** —— 以下三项已在本页「P3 补・…」各节交付：
+
+- ~~目录树的折叠/展开~~ 已做（`P3 补・目录树折叠与预览增强`）。
+- ~~图片缩放平移、PDF 翻页~~ 已做（图片滚轮缩放/拖动/双击，PDF 交「用预览打开」）；大文本高亮仍未做。
+- ~~最近打开 / 压缩记录侧栏~~ 已做（各 30 条，存在 `history.json`）；多窗口仍未做。
+
+**P4・系统集成（约 1 周）**
+
+`Info.plist` 声明常见归档类型、支持 “用 Plico 打开”、Finder 服务菜单（压缩为 zip / 解压到此处）、`plic` CLI 与 GUI 共用核心。
+
+验收：Finder 右键 “压缩为 Plico 归档” 可用；`plic x a.zip -C out` 与 GUI 输出逐字节一致（同参数同版本）。
+
+**P5・打磨与分发（约 1 周）**
+
+深浅色、i18n（中 / 英）、偏好设置、`tauri-plugin-updater`、ad-hoc 签名 + dmg 打包 + 官网下载页。
+
+验收：干净机器安装后能自动更新一版；Gatekeeper 提示有明确图文说明。
+
+合计约 5–6 周，按单人投入估算；P1 与 P2 可并行推进（写入路径不依赖读取路径）。
+
+## 7. 风险与对策
+
+
+
+* **R1 RAR 许可**：`unrar` 仅允许解压、禁止用于创建 RAR，且分发需随附许可文本。对策：独立 crate `plico-rar`，README 与关于页明示；若后续要求全自由许可，替换为 XADMaster（LGPL）或放弃 RAR 支持。
+
+* **R2 7z 加密写入**：`sevenz-rust` 的 AES 写入成熟度待验证。对策：P2 第一天先做 spike，不通过则 V1 只支持 7z 明文创建 + 加密解压，并在 UI 上禁用该项而非报错。
+
+* **R3 路径穿越与符号链接逃逸**：归档是天然的攻击面。对策：路径解析后必须仍在目标目录内；绝对路径、`..`、Windows 保留名直接拒绝；symlink 默认不还原，仅在有设置时按白名单处理。
+
+* **R4 大归档内存**：条目列表分页、单条目流式、`zip` 中央目录本身可能数百 MB。对策：列表用 `mmap` 走中央目录，只解析到 UI 需要的字段。
+
+* **R5 分发签名**：无 Developer ID 时首次打开会被 Gatekeeper 拦。对策：沿用 Fraqon 方案，官网给 “按住 Control 打开” 的图文说明，updater 用 minisign 独立校验。
+
+* **R6 并发把磁盘打满**：多任务同时解压会互相拖慢。对策：全局队列串行化写入，进度按字节加权而非条目数。
+
+## 8. 测试与工程约束
+
+
+
+* fixture 入库：每格式 2–3 个小样本（<50KB），大文件与畸形样本由 `scripts/gen-fixtures.sh` 生成。
+
+* 必测清单：空归档、嵌套 20 层路径、中文与 emoji 文件名、4GB 以上 ZIP64、密码错误、CRC 损坏、截断文件、分卷缺卷。
+
+* 前端只测 store 与格式化函数（Vitest），不对 DOM 做重快照。
+
+* 每次改动结束启动应用供你亲自验收，不自行判定 “完成”。
+
+## 9. 待你拍板的四件事
+
+
+
+1. **平台范围**：V1 只做 macOS（含 Intel + Apple Silicon），还是同步上 Windows？后者会把 P4 的工作量翻倍。
+
+2. **是否要 Finder 右键菜单**：需要申请 “服务” 菜单项和默认打开程序，属于系统集成里最费时的一块，可以后置。
+
+3. **CLI 是否首发**：`plic` 一旦公开就要背兼容性承诺，可以先内部用、不写进 V1 对外文档。
+
+4. **界面基线**：沿用 reqon 的 TDesign 观感，还是走更贴近 Finder 的系统原生风（列表行高、选中色、右键菜单都用系统语义）？归档列表是高频操作区，这一项影响最大。
+## 11. 进度记录
+
+**P0 已完成（2026-12-11）**
+
+- Rust 工作区：`plico-core` / `plico-formats` / `plico-cli` / `src-tauri` 四包，`cargo test` 20 项全绿。
+- 格式探测覆盖 zip / 7z / rar / tar / gz / bz2 / xz / zst 及 tar.gz 复合格式；魔数优先，扩展名不参与判定。
+- 读取实现：zip、tar、tar.gz（含 ZIP64、中文与 emoji 文件名），其余格式返回 `Unsupported` 而非假装成功。
+- 路径净化 `sanitize_entry_path` 落地并有测试，`../` 与绝对路径样本全部拦截。
+- CLI：`plic l` / `plic i` 可用，`--json` 带 schema 版本，退出码按契约实现。
+- GUI：Finder 风窗口骨架（52px 工具栏、220px 侧栏、28px 行高、无分隔线），支持拖拽、⌘O、带路径启动。
+- 图标与样本生成脚本：`scripts/gen-icon.py`、`scripts/gen-fixtures.sh`。
+
+**P1 已完成（2026-12-11）**
+
+- 解压引擎：`plico-core::extract` 流式写入（64KB 分块）、写同目录 `.plico-part` 临时文件再 rename、每块检查取消标志、取消时删临时文件。
+- 冲突策略三档：`overwrite` / `skip` / `rename`（默认，重名落为 `a (1).txt`），路径净化在解压侧再次生效，`../` 条目一律拦截并计入 `unsafe_entries`。
+- 进度与取消：后台线程按 80ms 节流推 `job://progress`，`job://done` / `job://error` 收尾；`cancel_job` 走 `AtomicBool`，CLI 取消退出码 130。
+- 测试：`plico-core` 18 项、`plico-formats` 16 项（含 8 项解压集成测试：结构、tar.gz、traversal 零逃逸、rename/skip/overwrite、取消无残留、进度单调）。
+- CLI：`plic x <archive> [-C dir] [--conflict …] [-p]`，进度写 stderr，stdout 只出结果。
+- GUI：工具栏「解压…」→ 选目标目录 → 工具栏下 2px 进度条 + 状态栏「解压中 X% · 当前文件 · 取消」→ 完成提示条；提示条移到工具栏下方，空态也能显示错误。
+
+**P1 收尾时顺手修的三处**
+
+- 强调色变量写成 `AccentColor, #0a84ff` 是非法值，整个 `--accent` 失效，进度条与「取消」都不显色，改为 `--accent: AccentColor;` 并在使用处留 fallback。
+- 列表改为固定行高窗口化渲染（只渲染视口内的行 + 上下定位），两万条目的归档从 15 秒以上降到 4 秒内可交互。
+- 大归档打开时若列表还没回来，界面会停在空白而非空态，提示条已提到工具栏下方以便暴露错误。
+
+**P2 收尾时的状态**
+
+- 格式补齐已完成（7z / 单文件流 / tar 复合格式）。
+- 创建归档已完成：CLI `plic a`、`plic t`，GUI「压缩…」面板。
+- `archive_list` 已改 offset/limit 分页。

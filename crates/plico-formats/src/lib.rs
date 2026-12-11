@@ -1,0 +1,197 @@
+//! 各格式的具体实现。一个格式一个文件，加新格式时按同样结构扩展。
+
+mod create;
+mod sevenzip_cli;
+mod sevenz_reader;
+mod stream_reader;
+mod tar_reader;
+mod zip_reader;
+
+pub use create::{create, resolve_output_path, CreateOptions, CreateReport, OutputFormat};
+pub use sevenzip_cli::find_7zz;
+pub use sevenz_reader::SevenZReader;
+pub use stream_reader::{Codec, StreamReader};
+pub use tar_reader::{Layer, TarReader};
+pub use zip_reader::ZipReader;
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+
+use plico_core::{
+    ArchiveReader, ExtractOptions, ExtractReport, Format, PlicoError, Progress, Result,
+};
+
+/// 分卷归档的段列表：`a.zip.001`、`a.zip.002`…；不是分卷就返回 `None`。
+fn split_parts(path: &Path) -> Option<Vec<PathBuf>> {
+    let name = path.file_name()?.to_string_lossy().to_string();
+    let base = name.strip_suffix(".001")?;
+    let parent = path.parent()?;
+    let mut parts = vec![path.to_path_buf()];
+    for index in 2..10_000 {
+        let candidate = parent.join(format!("{base}.{index:03}"));
+        if !candidate.exists() {
+            break;
+        }
+        parts.push(candidate);
+    }
+    Some(parts)
+}
+
+/// 分卷归档在读取前拼回一个连续文件。
+///
+/// 之所以落临时文件而不是实现一个跨段的 `Read + Seek`：三个读取器分别要
+/// `File`、`BufReader` 和自己的 seek 语义，泛型化改动面比这里大一倍，
+/// 而分卷本身就是为了好分发、体积不大的场景。
+///
+/// 结果按“段路径 + 段长度 + 修改时间”缓存，同一份分卷反复打开不会重复拼接。
+pub fn materialize(path: &Path) -> Result<PathBuf> {
+    let Some(parts) = split_parts(path) else {
+        return Ok(path.to_path_buf());
+    };
+
+    let mut key: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut total = 0u64;
+    for part in &parts {
+        let meta = fs::metadata(part)?;
+        total += meta.len();
+        let stamp = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        for byte in part.display().to_string().bytes().chain(meta.len().to_le_bytes()).chain(stamp.to_le_bytes()) {
+            key ^= byte as u64;
+            key = key.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    let cache = std::env::temp_dir().join(format!("plico-split-{key:016x}.bin"));
+    if fs::metadata(&cache).map(|m| m.len() == total).unwrap_or(false) {
+        return Ok(cache);
+    }
+
+    let staging = cache.with_extension("joining");
+    {
+        let mut out = File::create(&staging)?;
+        for part in &parts {
+            let mut input = File::open(part)?;
+            std::io::copy(&mut input, &mut out)?;
+        }
+        out.sync_all()?;
+    }
+    fs::rename(&staging, &cache)?;
+    Ok(cache)
+}
+
+/// 探测格式，并把 `.tar.bz2` 这类复合格式从单文件流里区分出来。
+///
+/// 复合判定要解 512 字节看看是不是 tar，比纯魔数贵一点，但只在打开归档时做一次。
+pub fn detect_format(path: &Path) -> Format {
+    let base = plico_core::detect(path);
+    let codec = match base {
+        Format::Gzip | Format::TarGz => Codec::Gzip,
+        Format::Bzip2 => Codec::Bzip2,
+        Format::Xz => Codec::Xz,
+        Format::Zstd => Codec::Zstd,
+        other => return other,
+    };
+    if stream_reader::inner_is_tar(path, codec) {
+        match codec {
+            Codec::Gzip => Format::TarGz,
+            Codec::Bzip2 => Format::TarBz2,
+            Codec::Xz => Format::TarXz,
+            Codec::Zstd => Format::TarZstd,
+        }
+    } else {
+        codec.format()
+    }
+}
+
+/// 按魔数探测结果选择实现。
+///
+/// 未实现的格式返回 `Unsupported` 而不是假装成功——GUI 依赖这个区分
+/// 来显示“能预览但暂时不能解压”，而不是笼统的打开失败。
+pub fn open(path: &Path) -> Result<Box<dyn ArchiveReader>> {
+    let joined = materialize(path)?;
+    let path = joined.as_path();
+    match detect_format(path) {
+        Format::Zip => Ok(Box::new(ZipReader::open(path)?)),
+        Format::SevenZip => Ok(Box::new(SevenZReader::open(path)?)),
+        Format::Tar => Ok(Box::new(TarReader::open(path, Layer::None)?)),
+        Format::TarGz => Ok(Box::new(TarReader::open(path, Layer::Gzip)?)),
+        Format::TarBz2 => Ok(Box::new(TarReader::open(path, Layer::Bzip2)?)),
+        Format::TarXz => Ok(Box::new(TarReader::open(path, Layer::Xz)?)),
+        Format::TarZstd => Ok(Box::new(TarReader::open(path, Layer::Zstd)?)),
+        Format::Gzip => Ok(Box::new(StreamReader::open(path, Codec::Gzip)?)),
+        Format::Bzip2 => Ok(Box::new(StreamReader::open(path, Codec::Bzip2)?)),
+        Format::Xz => Ok(Box::new(StreamReader::open(path, Codec::Xz)?)),
+        Format::Zstd => Ok(Box::new(StreamReader::open(path, Codec::Zstd)?)),
+        other => Err(PlicoError::Unsupported(other.to_string())),
+    }
+}
+
+/// 流式解压入口。三种回调让调用方（CLI / GUI）各自决定进度怎么显示、
+/// 取消怎么触发，格式实现本身不关心这些。
+pub fn extract(
+    path: &Path,
+    options: &ExtractOptions,
+    on_progress: &mut dyn FnMut(Progress),
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<ExtractReport> {
+    let joined = materialize(path)?;
+    let path = joined.as_path();
+    match detect_format(path) {
+        Format::Zip => ZipReader::open(path)?.extract(options, on_progress, should_cancel),
+        Format::SevenZip => SevenZReader::open(path)?.extract(options, on_progress, should_cancel),
+        Format::Tar => TarReader::open(path, Layer::None)?.extract(options, on_progress, should_cancel),
+        Format::TarGz => {
+            TarReader::open(path, Layer::Gzip)?.extract(options, on_progress, should_cancel)
+        }
+        Format::TarBz2 => {
+            TarReader::open(path, Layer::Bzip2)?.extract(options, on_progress, should_cancel)
+        }
+        Format::TarXz => TarReader::open(path, Layer::Xz)?.extract(options, on_progress, should_cancel),
+        Format::TarZstd => {
+            TarReader::open(path, Layer::Zstd)?.extract(options, on_progress, should_cancel)
+        }
+        Format::Gzip => {
+            StreamReader::open(path, Codec::Gzip)?.extract(options, on_progress, should_cancel)
+        }
+        Format::Bzip2 => {
+            StreamReader::open(path, Codec::Bzip2)?.extract(options, on_progress, should_cancel)
+        }
+        Format::Xz => StreamReader::open(path, Codec::Xz)?.extract(options, on_progress, should_cancel),
+        Format::Zstd => {
+            StreamReader::open(path, Codec::Zstd)?.extract(options, on_progress, should_cancel)
+        }
+        other => Err(PlicoError::Unsupported(other.to_string())),
+    }
+}
+
+/// 校验归档：把内容整体读一遍，顺带验证 CRC / 校验和。
+///
+/// 返回解出的总字节数；失败即视为归档损坏（或密码不对）。
+pub fn verify(
+    path: &Path,
+    password: Option<&str>,
+    on_progress: &mut dyn FnMut(Progress),
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<u64> {
+    let joined = materialize(path)?;
+    let path = joined.as_path();
+    match detect_format(path) {
+        Format::Zip => ZipReader::open(path)?.verify(password, on_progress, should_cancel),
+        Format::SevenZip => SevenZReader::open(path)?.verify(password, should_cancel),
+        Format::Tar => TarReader::open(path, Layer::None)?.verify(on_progress, should_cancel),
+        Format::TarGz => TarReader::open(path, Layer::Gzip)?.verify(on_progress, should_cancel),
+        Format::TarBz2 => TarReader::open(path, Layer::Bzip2)?.verify(on_progress, should_cancel),
+        Format::TarXz => TarReader::open(path, Layer::Xz)?.verify(on_progress, should_cancel),
+        Format::TarZstd => TarReader::open(path, Layer::Zstd)?.verify(on_progress, should_cancel),
+        Format::Gzip => StreamReader::open(path, Codec::Gzip)?.verify(should_cancel),
+        Format::Bzip2 => StreamReader::open(path, Codec::Bzip2)?.verify(should_cancel),
+        Format::Xz => StreamReader::open(path, Codec::Xz)?.verify(should_cancel),
+        Format::Zstd => StreamReader::open(path, Codec::Zstd)?.verify(should_cancel),
+        other => Err(PlicoError::Unsupported(other.to_string())),
+    }
+}

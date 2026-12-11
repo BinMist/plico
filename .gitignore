@@ -1,0 +1,8 @@
+node_modules/
+dist/
+target/
+.DS_Store
+*.log
+src-tauri/gen/
+# 误生成的截图（按窗口 ID 命名）
+75039

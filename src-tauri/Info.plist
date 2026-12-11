@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Finder 右击 → 服务。方法实现在 src-tauri/src/services.rs（objc runtime 挂到 NSApplication）。 -->
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>用 Plico 解压到此处</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>extractHere</string>
+			<key>NSPortName</key>
+			<string>Plico</string>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.item</string>
+			</array>
+			<key>NSRequiredContext</key>
+			<dict/>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>用 Plico 压缩为 zip</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>createZip</string>
+			<key>NSPortName</key>
+			<string>Plico</string>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.item</string>
+			</array>
+			<key>NSRequiredContext</key>
+			<dict/>
+		</dict>
+	</array>
+	<!-- Finder 同步扩展与外部唤起走这个 scheme -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.plico.desktop</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>plico</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

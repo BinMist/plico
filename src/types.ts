@@ -1,0 +1,91 @@
+/** 与 Rust `plico_core::Entry` 一一对应（serde camelCase）。 */
+export interface Entry {
+  path: string;
+  size: number;
+  compressed: number;
+  mtime: number | null;
+  mode: number | null;
+  isDir: boolean;
+  encrypted: boolean;
+}
+
+export interface ArchiveInfo {
+  format: string;
+  entryCount: number;
+  totalSize: number;
+  totalCompressed: number;
+  encrypted: boolean;
+}
+
+/** 列表排序字段；`null` 表示按归档内的自然顺序（目录结构顺序）。 */
+export type SortField = "name" | "size" | "compressed" | null;
+
+/** `archive_entry` 返回的条目内容，二进制走 base64。 */
+export interface EntryPreview {
+  path: string;
+  size: number;
+  truncated: boolean;
+  isText: boolean;
+  base64: string;
+}
+
+/** 拖拽前落地的临时文件。 */
+export interface DragItem {
+  name: string;
+  path: string;
+}
+
+/** `archive_neighbor` 的返回：视图内的序号 + 条目路径。 */
+export interface Neighbor {
+  index: number;
+  path: string;
+}
+
+/** `archive_list` 的分页返回。 */
+export interface EntryPage {
+  offset: number;
+  total: number;
+  entries: Entry[];
+}
+
+export interface OpenedArchive {
+  info: ArchiveInfo;
+  entries: Entry[];
+}
+
+/** 与 Rust `plico_core::ArchiveInfo` 的 ratio() 保持同一算法。 */
+export function ratio(info: ArchiveInfo): number {
+  if (!info.totalCompressed || !info.totalSize) return 1;
+  return info.totalSize / info.totalCompressed;
+}
+
+export function humanSize(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  if (bytes < 1024) return `${bytes} B`;
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(1)} ${units[unit]}`;
+}
+
+export function basename(path: string): string {
+  const idx = path.lastIndexOf("/");
+  return idx >= 0 ? path.slice(idx + 1) : path;
+}
+/** 列表里的相对时间：刚刚 / N 分钟前 / N 小时前 / M月D日 */
+export function relativeTime(seconds: number): string {
+  if (!seconds) return "";
+  const diff = Math.floor(Date.now() / 1000) - seconds;
+  if (diff < 60) return "刚刚";
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  const date = new Date(seconds * 1000);
+  const now = new Date();
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+  }
+  return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+}

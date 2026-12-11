@@ -1,0 +1,87 @@
+# Plico
+
+macOS 归档工具。打开就能看懂压缩包里有什么，挑着解压，拖进去就打包。
+
+当前进度到 P4b：读取覆盖 zip / 7z / tar 家族 / gz / bz2 / xz / zst，写入覆盖 zip（含 AES-256 加密）/ 7z（含加密）/ tar / tar.gz / tar.bz2 / tar.xz / tar.zst，以及单文件流 gz / bz2 / xz / zst，能浏览、筛选、排序、预览并挑着解压（多选后工具栏出现「解压所选」），右键菜单里有预览、解压所选、复制路径、在访达中显示，列表里的条目可以直接拖到访达或其它应用里导出（拖拽用的临时目录在启动时自动清掉一天前的）。CLI 与 GUI 共用同一套引擎。装了 Plico 的访达扩展后，右键归档直接「用 Plico 解压到此处」、右键文件夹「用 Plico 压缩为 zip」，归档还会带个小角标。
+
+## 结构
+
+```
+crates/plico-core      格式探测、条目模型、路径净化
+crates/plico-formats   zip / 7z / tar 家族读写实现
+crates/plico-cli       plic 命令行
+src/                   Vue 3 界面
+src-tauri/             Tauri 壳与命令
+docs/dev-plan.md       开发规划
+```
+
+## 开发
+
+```bash
+npm install
+cargo test                 # 核心与格式层
+npm run tauri dev          # 起窗口
+cargo run -p plico-cli -- l tests/fixtures/sample.zip
+```
+
+样本归档由 `scripts/gen-fixtures.sh` 生成，图标由 `scripts/gen-icon.py` 生成。
+
+## 已完成 / 未完成
+
+- 已完成：魔数 + 复合格式探测、全格式读取、流式解压与进度/取消、挑条目解压、校验、7 种写入格式、zip AES-256 加密与密码弹窗、分页列表、排序筛选、目录树折叠、文本/图片（可缩放平移）/PDF 预览、Finder 风界面。
+- 未完成：rar 读取、`-mhe=on` 加密 7z 的读取、最近打开 / 压缩记录。见 `docs/dev-plan.md`。
+## CLI 用法（P2 起可用）
+
+```bash
+plic l <archive>            # 列条目
+plic i <archive>            # 看归档信息
+plic x <archive> -C out     # 解压，--conflict overwrite|skip|rename
+plic a out.zip src docs     # 创建归档，--level 0-9
+plic a out.7z src           # 格式也可由扩展名推断：.7z/.tar.bz2/.tar.xz/.tar.zst…
+plic a out.zip src -p 口令      # 加密压缩：zip 用 AES-256，7z 走随包的 7zz
+plic a out.zip src --split 5M  # 分卷，切成 out.zip.001 / .002…
+plic a out.zip a b --each      # 分别打包，得到 a.zip / b.zip
+plic a out.zip src --delete-source  # 写完删源（不可恢复）
+plic c out.gz file          # 单文件压缩：out.gz / out.bz2 / out.xz / out.zst，扩展名决定编码器
+plic t <archive>            # 校验完整性
+plic p <archive> <entry>    # 输出单个条目内容到 stdout
+plic x a.zip --entry docs/a.txt -C out   # 只解压指定条目
+```
+
+支持读取：zip / 7z / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / gz / bz2 / xz / zst。
+支持写入：zip（AES-256 加密）/ 7z（含加密，走随包的 7-Zip `7zz`，只能 `-mhe=off` 即文件名不加密、不支持分卷）/ tar / tar.gz / tar.bz2 / tar.xz / tar.zst，以及单文件流 gz / bz2 / xz / zst（`plic c`，一次一个文件，不支持分卷）。
+
+## Finder 服务
+
+装好 `.app` 后（需要 bundle，`cargo run` 的裸二进制不行），在 Finder 里右击文件 → 服务：
+
+- **用 Plico 解压到此处**：解到旁边的同名目录，`a.tar.gz` 得到 `a/`，撞名自动加序号。
+- **用 Plico 压缩为 zip**：在源文件旁边生成 `folder.zip` / `a.txt.zip`，同样不覆盖已有文件。
+
+处理在后台线程跑，完成后主窗口提示条说明结果，并闪一下 Dock 图标，不抢焦点。加密归档因为没机会输密码，会提示「需要密码，请在 Plico 里打开输入」。
+
+## 主窗口
+
+没打开归档时是 Keka 那种窄窗（340×310）：顶栏右上选格式，中间虚线拖放区，下面四个勾选项（排除 Mac 资源文件 / 验证压缩完整性 / 压缩完成后删除源文件 / 分别压缩每个文件）。把文件拖上去或点拖放区选文件就**直接压到桌面**，没有额外的确认步骤。
+
+打开归档后窗口才撑成 1000×680 的浏览形态，左边栏、列表、预览都在。目录行左侧的三角可以收起整棵子树，列头右上有「全部收起 / 全部展开」，键盘 `↑` `↓` 逐行移动（`⌘↑` `⌘↓` 跳首尾）、`←` `→` 收起、展开或退回父目录；右侧预览里图片支持滚轮缩放、放大后拖动、双击切 1x/2x，PDF 点「用预览打开」交给系统 PDFKit 翻页。侧栏的「最近打开」「压缩记录」各记 30 条（存在本机 app data 的 `history.json`），点一条直接重开。
+
+![主窗口](docs/p4a-window-home.png)
+
+## GUI 压缩
+
+工具栏「压缩…」打开面板，布局参照 Keka：右上角是格式选择器（zip / 7z / tar / tar.gz / tar.bz2 / tar.xz / tar.zst），参数收在一块灰底卡片里——四档压缩方式滑块（存储 / 快速 / 标准 / 慢速）、分卷大小（带 1/5/10/50/100 MB 预设）、密码与重复密码。分卷产物是 `xxx.zip.001 / .002…` 连续切段，Plico 能直接打开，系统 unzip 需先手工合并。卡片下方还有三个勾选项：排除 Mac 资源文件（`.DS_Store` / `._*`，默认勾）、分别压缩每个文件（每个源一个包）、压缩后删除原文件（勾上会红字提醒，写完才删）。添加文件/文件夹（或直接把文件拖进窗口）、选存储位置也在这个面板里。默认存到桌面并以第一个源命名；目标同名时自动退成 `p3src (1).zip`（不覆盖），面板里会提前显示最终文件名。完成后自动打开产物并提示「已创建 xxx.zip，含 N 个文件」。
+
+密码对 zip（AES-256，不是可被明文攻击的 ZipCrypto）和 7z 生效，选其他格式时输入框置灰；加密 7z 的分卷输入会被禁用（产物命名与现有分卷不一致）。打开加密归档会弹密码框，解锁后本次会话复用；解压与预览撞到密码错误会重新弹窗。
+
+![压缩面板](docs/p4a-create-formats.png)
+
+分割预设与密码校验：
+
+![勾选项](docs/p4a-options.png)
+
+![分割预设](docs/p4a-split-menu.png)
+
+![密码不一致](docs/p4a-password-mismatch.png)
+
+![格式选择](docs/p4a-create-menu.png)

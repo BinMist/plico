@@ -1,0 +1,58 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Plico",
+  "version": "0.1.0",
+  "identifier": "app.plico.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Plico",
+        "width": 340,
+        "height": 310,
+        "minWidth": 340,
+        "minHeight": 260,
+        "center": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 20,
+          "y": 20
+        },
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app",
+      "dmg"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns"
+    ],
+    "category": "Public.app-category.utilities",
+    "shortDescription": "macOS 归档工具",
+    "longDescription": "打开就能看懂归档内容，挑着解压，拖进去就打包。",
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    },
+    "resources": [
+      "binaries/7zz",
+      "binaries/7zz-License.txt"
+    ]
+  }
+}

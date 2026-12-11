@@ -1,0 +1,18 @@
+[package]
+name = "plico-formats"
+description = "Plico 各归档格式的读取实现"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+plico-core = { path = "../plico-core" }
+zip.workspace = true
+tar.workspace = true
+flate2.workspace = true
+serde.workspace = true
+sevenz-rust = { version = "0.6.1", features = ["compress", "aes256"] }
+bzip2 = "0.6.1"
+xz2 = "0.1.7"
+zstd = "0.14.5"

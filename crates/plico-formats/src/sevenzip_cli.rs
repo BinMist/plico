@@ -1,0 +1,304 @@
+//! 加密 7z 的写入走外部 7-Zip 二进制。
+//!
+//! `sevenz-rust` 0.6.1 的 writer 只提供了 `set_content_methods` / `set_encrypt_header`，
+//! 没有设置密码的入口，所以自己写不出加密包；干脆借 7-Zip 官方的 `7zz`。
+//! 读取不受影响：`sevenz-rust` 开了 `aes256` feature 就能解密（只能解 `-mhe=off` 的包，
+//! 也就是加密内容但不加密文件名——这正是这里的写入口径）。
+//!
+//! 可执行文件按以下顺序查找：
+//! 1. 环境变量 `PLICO_7ZZ`
+//! 2. 与主程序同目录的 `7zz`（CLI 旁边）
+//! 3. macOS bundle 的 `Contents/Resources/7zz`、`Contents/Resources/binaries/7zz`
+//! 4. `PATH` 里的 `7zz` / `7z` / `7za`
+
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use plico_core::{PlicoError, Progress, Result};
+
+use crate::create::{resolve_output_path, CreateOptions, CreateReport};
+
+pub fn find_7zz() -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os("PLICO_7ZZ") {
+        let path = PathBuf::from(explicit);
+        if is_executable(&path) {
+            return Some(path);
+        }
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for rel in [
+                PathBuf::from("7zz"),
+                PathBuf::from("../Resources/7zz"),
+                PathBuf::from("../Resources/binaries/7zz"),
+            ] {
+                let candidate = dir.join(rel);
+                if is_executable(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        for name in ["7zz", "7z", "7za"] {
+            let candidate = dir.join(name);
+            if is_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn is_executable(path: &Path) -> bool {
+    fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
+        && (fs::metadata(path).map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false))
+}
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
+/// 用 7zz 写一个加密 7z。
+///
+/// 归档内路径与原 `create` 保持一致：单个源时以「源名」为根，放进归档；
+/// 多个源时取公共父目录当工作目录，归档内保留相对路径。
+pub fn write_encrypted(
+    archive: &Path,
+    sources: &[PathBuf],
+    options: &CreateOptions,
+    on_progress: &mut dyn FnMut(Progress),
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<CreateReport> {
+    let cli = find_7zz().ok_or_else(|| {
+        PlicoError::Other(
+            "7z 加密写入需要 7-Zip 的 7zz，没找到；装好 7-Zip 或把路径设到 PLICO_7ZZ".to_string(),
+        )
+    })?;
+    let password = options
+        .password
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| PlicoError::Other("没给密码".to_string()))?;
+
+    let (cwd, names) = work_dir_and_names(sources)?;
+    let (files, bytes) = measure(sources, options.exclude_mac)?;
+
+    let archive = resolve_output_path(archive);
+    if let Some(parent) = archive.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+
+    let mut command = Command::new(&cli);
+    command
+        .arg("a")
+        .arg("-t7z")
+        .arg(format!("-mx={}", options.level.min(9)))
+        // 只加密内容，不加密文件名：sevenz-rust 解不了加密头（会报 UnsupportedCompressionMethod）
+        .arg("-mhe=off")
+        // `-p` 不带值，让 7zz 从 stdin 读，避免密码出现在 ps 里
+        .arg("-p")
+        .arg("-y")
+        .arg("-bsp1")
+        .arg(&archive);
+    for name in &names {
+        command.arg(name);
+    }
+    command
+        .current_dir(&cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = command.spawn().map_err(PlicoError::Io)?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = writeln!(stdin, "{password}");
+    }
+
+    let mut stdout = child.stdout.take().ok_or_else(|| {
+        PlicoError::Other("7zz 没有可读的输出".to_string())
+    })?;
+
+    let mut buffer = [0u8; 1024];
+    let mut pending = Vec::new();
+    let mut cancelled = false;
+    loop {
+        if should_cancel() {
+            let _ = child.kill();
+            cancelled = true;
+            break;
+        }
+        let read = stdout.read(&mut buffer).map_err(PlicoError::Io)?;
+        if read == 0 {
+            break;
+        }
+        pending.extend_from_slice(&buffer[..read]);
+        // 7zz 的进度用 \r 刷新，按 \r 和 \n 切出完整行
+        while let Some(pos) = pending.iter().position(|byte| *byte == b'\r' || *byte == b'\n') {
+            let line: Vec<u8> = pending.drain(..=pos).collect();
+            if let Some(pct) = parse_percent(&line) {
+                on_progress(Progress {
+                    files_done: pct as usize,
+                    files_total: 100,
+                    bytes_done: pct,
+                    bytes_total: 100,
+                    current: String::new(),
+                });
+            }
+        }
+    }
+
+    let status = child.wait().map_err(PlicoError::Io)?;
+
+    if cancelled {
+        let _ = fs::remove_file(&archive);
+        return Err(PlicoError::Cancelled);
+    }
+    if !status.success() {
+        let _ = fs::remove_file(&archive);
+        return Err(PlicoError::Other(format!(
+            "7zz 退出码 {}（密码为空、路径不可读或磁盘满了都会这样）",
+            status.code().unwrap_or(-1)
+        )));
+    }
+
+    if options.verify {
+        let check = Command::new(&cli)
+            .arg("t")
+            .arg("-p")
+            .arg(&archive)
+            .current_dir(&cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if let Ok(mut proc) = check {
+            if let Some(mut stdin) = proc.stdin.take() {
+                let _ = writeln!(stdin, "{password}");
+            }
+            let ok = proc.wait().map(|s| s.success()).unwrap_or(false);
+            if !ok {
+                let _ = fs::remove_file(&archive);
+                return Err(PlicoError::Other("产物校验失败，已删除".to_string()));
+            }
+        }
+    }
+
+    let mut report = CreateReport {
+        files,
+        bytes,
+        dest: archive.clone(),
+        outputs: vec![archive.clone()],
+        ..CreateReport::default()
+    };
+
+    if options.delete_source {
+        for source in sources {
+            if remove_source(source).is_ok() {
+                report.deleted += 1;
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// 进度行形如 `  5% 12 - name`，取百分数。
+fn parse_percent(line: &[u8]) -> Option<u64> {
+    let text = String::from_utf8_lossy(line);
+    let digits: String = text
+        .trim_start()
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect();
+    if digits.is_empty() || !text.contains('%') {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// 决定 7zz 的工作目录和要传的参数名。
+fn work_dir_and_names(sources: &[PathBuf]) -> Result<(PathBuf, Vec<String>)> {
+    if sources.is_empty() {
+        return Err(PlicoError::Other("没有要归档的文件".to_string()));
+    }
+    if sources.len() == 1 {
+        let source = &sources[0];
+        let name = source
+            .file_name()
+            .ok_or_else(|| PlicoError::Other(format!("路径没有文件名：{}", source.display())))?;
+        let parent = source
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        return Ok((parent, vec![name.to_string_lossy().to_string()]));
+    }
+
+    let root = common_root(sources);
+    let mut names = Vec::new();
+    for source in sources {
+        let rel = source
+            .strip_prefix(&root)
+            .map_err(|_| PlicoError::Other(format!("算不出相对路径：{}", source.display())))?;
+        names.push(rel.to_string_lossy().to_string());
+    }
+    Ok((root, names))
+}
+
+fn common_root(sources: &[PathBuf]) -> PathBuf {
+    let mut root = sources[0]
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    for source in &sources[1..] {
+        while !source.starts_with(&root) {
+            if !root.pop() {
+                return PathBuf::from("/");
+            }
+        }
+    }
+    root
+}
+
+/// 统计文件数与原始字节数：交给 7zz 之前先给 UI 一个确定的总量。
+fn measure(sources: &[PathBuf], exclude_mac: bool) -> Result<(usize, u64)> {
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    let mut stack: Vec<PathBuf> = sources.to_vec();
+    while let Some(path) = stack.pop() {
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.is_dir() {
+            for entry in fs::read_dir(&path)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                if exclude_mac && is_mac_junk(&name.to_string_lossy()) {
+                    continue;
+                }
+                stack.push(entry.path());
+            }
+        } else if meta.is_file() {
+            files += 1;
+            bytes += meta.len();
+        }
+    }
+    Ok((files, bytes))
+}
+
+fn is_mac_junk(name: &str) -> bool {
+    name == ".DS_Store" || name == "__MACOSX" || name.starts_with("._")
+}
+
+fn remove_source(path: &Path) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}

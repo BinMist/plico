@@ -1,0 +1,13 @@
+[package]
+name = "plico-core"
+description = "Plico 归档引擎核心：格式探测、条目模型、读取接口"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+flate2.workspace = true
