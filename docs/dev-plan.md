@@ -477,3 +477,27 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
   - `tar` 打 app 会带出 `._Plico.app`（扩展属性的 AppleDouble），Tauri 更新器解包直接报 `failed to unpack ._Plico.app`；必须 `COPYFILE_DISABLE=1 tar --no-mac-metadata`。
   - 更新端点强制 https，本地用 http 调试要开 `dangerousInsecureTransportProtocol`（只在测试配置里开）。
   - 更新是一次替换整个 bundle：验证方法是往旧包里塞一个 `INSTALL_MARKER`，装完标记消失、进程 PID 变化，才算真的换掉了。
+
+## P6 主窗口按 Keka 重做（2026-12-12）
+
+用户决策：**不要归档浏览器，要 Keka**——功能、页面、样式都对齐它。于是把 P3/P4 建立的浏览形态整体撤掉。
+
+**撤掉的**：侧栏（位置 / 最近打开 / 压缩记录）、条目列表与分页窗口化、目录树折叠、`↑↓` / `⌘↑↓` / `←→` / `⌘A` 键盘导航、多选与「解压所选」、右键菜单、条目预览（文本高亮 / 图片缩放 / PDF）、拖拽导出到访达、多窗口浏览、压缩面板（CreateDialog）。对应的 `HomeView.vue`、`CreateDialog.vue`、`stores/archive.ts` 一并删除；Rust 侧命令与引擎保留（CLI 仍在用）。
+
+**新的主窗口**（`src/components/KekaWindow.vue` + `src/stores/tasks.ts`）：
+
+* 340×310 任务队列窗口，深色 `#232326`，交通灯 (13,14)，右上角一颗格式按钮（7z / zip / tar / tar.gz / tar.bz2 / tar.xz / tar.zst），点开是下拉表，选完立刻写 `prefs.defaultFormat`。
+* 拖入分流：`isArchivePath()` 按扩展名判断，包 → `extract()` 解到 `dirname(archive)`，非包 → `compress()` 压到 `dirname(source)`。`plico://open` 与 `take_pending_open` 走同一套分流（双击归档解压，双击别的压缩），Finder「用 Plico 打开」因此也一致。
+* 任务行：文件图标 + `创建 “x.zip”` / `解压 “x.zip”`，运行中 3px 蓝色进度条 + 取消按钮，完成后 ✓，点一下 `reveal_in_finder`。多任务并行（后端按 jobId 分流），最多留 30 条。
+* 命名：单源取源名，多源取「归档」；`resolve_archive_path` 处理同名加序号。**踩坑**：`open -a` / 拖拽有时给带尾斜杠的路径，`basename` 算成空串，产物变成 `.zip` —— 加 `normalize()` 去尾斜杠。
+* 压缩参数全部来自偏好：level、splitMb、password、excludeMac、verify。
+
+**设置改独立窗口**：原来在主窗口里弹 sheet，340 宽塞不下九项，改成 `open_settings` 命令开第二个 WebviewWindow（380×620），`index.html?view=settings` 分流到 `SettingsApp.vue`。面板转深色，补 Keka 的压缩方法滑杆（0–9）、分卷 MB、压缩密码三行；`.slider` 用自定义 track/thumb，否则深色下原生滑块肥得离谱。顺手删掉「列表里显示条目路径」（列表已不存在）。
+
+**偏好新增字段**：`level`(0–9, 默认 5)、`split_mb`(0–10240)、`password`(明文，空不加密)，Rust `sanitize()` 收边界，前端 `prefs.ts` 同步。
+
+**验证**：`npm run build`（vue-tsc）通过；`cargo test --workspace` 77 项全绿；打包后 GUI 走通——空态、`open -a Plico /tmp/p6src` 得 `/tmp/p6src.zip`（内含 p6src/a.txt、b.txt，314B）、`open -a Plico /tmp/p5.zip` 得「已解压 3 个文件」、设置窗口滑杆/分卷/密码三行正常。版本升 0.3.0。
+
+**遗留**：任务行的「暂停」没做（后端只有 cancel）；压缩密码明文存 prefs，若要更稳当应走钥匙串。
+
+**最后一个坑**：设置窗口的「完成」点了没反应——窗口 label 是 `settings`，没写进 `capabilities/default.json` 的 `windows` 列表，于是 `getCurrentWindow().close()` 被权限层静默拒绝。把 `settings` 加进去并显式给 `core:window:allow-close` 后正常关闭。

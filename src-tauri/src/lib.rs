@@ -830,7 +830,30 @@ fn extract_archive(
 
 static WINDOW_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// 新开一个浏览窗口（⌘N）。
+/// 设置面板单独开一个窗口（Keka 也是独立 Preferences 窗口），
+/// 主窗口只有 340 宽，塞不下九项设置。
+#[tauri::command]
+fn open_settings(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "settings",
+        tauri::WebviewUrl::App("index.html?view=settings".into()),
+    )
+    .title("Plico")
+    .inner_size(380.0, 620.0)
+    .min_inner_size(340.0, 420.0)
+    .resizable(true)
+    .build()
+    .map(|_| ())
+    .map_err(|err| err.to_string())
+}
+
+/// 新开一个任务窗口（⌘N）。
 ///
 /// 每个窗口各有自己的前端 store 与后端缓存槽，互不影响；带 `path` 时
 /// 路径按窗口 label 暂存，由新窗口自己去取，避免两个窗口抢同一个待开路径。
@@ -853,11 +876,11 @@ fn new_window(
     )
     .title("Plico")
     .inner_size(340.0, 310.0)
-    .min_inner_size(340.0, 260.0)
+    .min_inner_size(340.0, 300.0)
     .title_bar_style(tauri::TitleBarStyle::Overlay)
     .hidden_title(true);
     #[cfg(target_os = "macos")]
-    let builder = builder.traffic_light_position(tauri::LogicalPosition::new(20.0, 20.0));
+    let builder = builder.traffic_light_position(tauri::LogicalPosition::new(13.0, 14.0));
     builder
         .build()
         .map(|_| ())
@@ -946,6 +969,7 @@ pub fn run() {
             history_list,
             history_clear,
             new_window,
+            open_settings,
             prefs_get,
             prefs_set,
             check_update,

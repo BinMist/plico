@@ -29,6 +29,12 @@ pub struct Prefs {
     pub temp_keep_days: u32,
     /// 列表里是否显示条目所在的路径
     pub show_path_hint: bool,
+    /// 压缩强度 0–9：0 存储、5 正常、9 极致
+    pub level: u32,
+    /// 分卷大小（MB），0 表示不分卷
+    pub split_mb: u32,
+    /// 压缩时默认使用的密码，空串表示不加密
+    pub password: String,
 }
 
 impl Default for Prefs {
@@ -43,6 +49,9 @@ impl Default for Prefs {
             auto_check_update: true,
             temp_keep_days: 1,
             show_path_hint: true,
+            level: 5,
+            split_mb: 0,
+            password: String::new(),
         }
     }
 }
@@ -64,6 +73,9 @@ impl Prefs {
         }
         // 上限 365 天，防止手写成天文数字把清理逻辑绕过去
         self.temp_keep_days = self.temp_keep_days.min(365);
+        self.level = self.level.min(9);
+        // 分卷上限 10 GB，再大就不是"分卷"了
+        self.split_mb = self.split_mb.min(10 * 1024);
         self
     }
 }
@@ -171,6 +183,8 @@ mod tests {
         assert_eq!(prefs.locale, "system");
         assert_eq!(prefs.conflict, "rename");
         assert_eq!(prefs.temp_keep_days, 1);
+        assert_eq!(prefs.level, 5);
+        assert_eq!(prefs.split_mb, 0);
     }
 
     #[test]
@@ -180,6 +194,8 @@ mod tests {
             conflict: "merge".to_string(),
             default_format: "rar".to_string(),
             temp_keep_days: 99_999,
+            level: 42,
+            split_mb: 999_999,
             ..Prefs::default()
         }
         .sanitize();
@@ -187,6 +203,8 @@ mod tests {
         assert_eq!(prefs.conflict, "rename");
         assert_eq!(prefs.default_format, "zip");
         assert_eq!(prefs.temp_keep_days, 365);
+        assert_eq!(prefs.level, 9);
+        assert_eq!(prefs.split_mb, 10 * 1024);
     }
 
     /// 老版本写下的 prefs.json 少了新字段也必须能读，缺的走默认值。

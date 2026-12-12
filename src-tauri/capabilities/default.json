@@ -4,10 +4,12 @@
   "description": "所有 Plico 窗口的基础权限（含 ⌘N 新建的 win-* 窗口）",
   "windows": [
     "main",
-    "win-*"
+    "win-*",
+    "settings"
   ],
   "permissions": [
     "core:default",
+    "core:window:allow-close",
     "core:window:allow-start-dragging",
     "core:window:allow-set-size",
     "core:window:allow-set-min-size",

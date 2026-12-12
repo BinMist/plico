@@ -21,6 +21,12 @@ export interface Prefs {
   autoCheckUpdate: boolean;
   tempKeepDays: number;
   showPathHint: boolean;
+  /** 压缩强度 0–9 */
+  level: number;
+  /** 分卷 MB，0 不分卷 */
+  splitMb: number;
+  /** 压缩密码，空串不加密 */
+  password: string;
 }
 
 /** 与 Rust `Prefs::default()` 保持一致：后端读不到文件时用的就是这套 */
@@ -34,6 +40,9 @@ export const DEFAULT_PREFS: Prefs = {
   autoCheckUpdate: true,
   tempKeepDays: 1,
   showPathHint: true,
+  level: 5,
+  splitMb: 0,
+  password: "",
 };
 
 interface State extends Prefs {
@@ -84,6 +93,9 @@ export const usePrefsStore = defineStore("prefs", {
         autoCheckUpdate: this.autoCheckUpdate,
         tempKeepDays: this.tempKeepDays,
         showPathHint: this.showPathHint,
+        level: this.level,
+        splitMb: this.splitMb,
+        password: this.password,
       };
     },
   },

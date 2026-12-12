@@ -2875,7 +2875,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plico"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "plico-core",
@@ -2893,7 +2893,7 @@ dependencies = [
 
 [[package]]
 name = "plico-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "plico-core",
@@ -2903,7 +2903,7 @@ dependencies = [
 
 [[package]]
 name = "plico-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "serde",
@@ -2913,7 +2913,7 @@ dependencies = [
 
 [[package]]
 name = "plico-formats"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bzip2",
  "flate2",

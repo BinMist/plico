@@ -11,6 +11,7 @@ import { t } from "../i18n";
 import { usePrefsStore } from "../stores/prefs";
 import type { ConflictPolicy } from "../stores/prefs";
 
+const props = defineProps<{ embedded?: boolean }>();
 const emit = defineEmits<{ (e: "close"): void }>();
 const prefs = usePrefsStore();
 
@@ -38,6 +39,27 @@ function setTempKeep(value: string) {
   void prefs.patch({ tempKeepDays: Number(value) });
 }
 
+function setLevel(value: string) {
+  void prefs.patch({ level: Number(value) });
+}
+
+function setSplit(value: string) {
+  const mb = Number(value);
+  void prefs.patch({ splitMb: Number.isFinite(mb) ? Math.max(0, Math.min(10240, Math.round(mb))) : 0 });
+}
+
+function setPassword(value: string) {
+  void prefs.patch({ password: value });
+}
+
+/** Keka 的滑杆下面只有四个词，这里按档位给个名字 */
+function levelLabel(level: number): string {
+  if (level <= 0) return t("settings.level.store");
+  if (level <= 3) return t("settings.level.fast");
+  if (level <= 6) return t("settings.level.normal");
+  return t("settings.level.slow");
+}
+
 function toggle(key: "autoCheckUpdate" | "showPathHint" | "revealAfterExtract" | "excludeMac" | "verify", value: boolean) {
   void prefs.patch({ [key]: value } as never);
 }
@@ -54,7 +76,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 </script>
 
 <template>
-  <div class="sheet-backdrop" @click.self="emit('close')">
+  <div :class="props.embedded ? 'embed' : 'sheet-backdrop'" @click.self="emit('close')">
     <section class="sheet" role="dialog" :aria-label="t('settings.aria')">
       <header class="sheet-head">
         <h2 class="sheet-title">{{ t("settings.title") }}</h2>
@@ -83,16 +105,6 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
             type="checkbox"
             :checked="prefs.autoCheckUpdate"
             @change="toggle('autoCheckUpdate', ($event.target as HTMLInputElement).checked)"
-          />
-        </label>
-
-        <label class="pref-row">
-          <span class="pref-label">{{ t("settings.showPathHint") }}</span>
-          <input
-            class="check"
-            type="checkbox"
-            :checked="prefs.showPathHint"
-            @change="toggle('showPathHint', ($event.target as HTMLInputElement).checked)"
           />
         </label>
 
@@ -134,6 +146,59 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
               {{ item.value.toUpperCase() }}
             </option>
           </select>
+        </div>
+
+        <div class="pref-col">
+          <div class="col-head">
+            <span class="pref-label">{{ t("settings.level") }}</span>
+            <span class="col-value">{{ levelLabel(prefs.level) }}</span>
+          </div>
+          <input
+            class="slider"
+            type="range"
+            min="0"
+            max="9"
+            step="1"
+            :value="prefs.level"
+            @input="setLevel(($event.target as HTMLInputElement).value)"
+          />
+          <div class="ticks">
+            <span>{{ t("settings.level.store") }}</span>
+            <span>{{ t("settings.level.fast") }}</span>
+            <span>{{ t("settings.level.normal") }}</span>
+            <span>{{ t("settings.level.slow") }}</span>
+          </div>
+        </div>
+
+        <div class="pref-row">
+          <span class="pref-label">{{ t("settings.split") }}</span>
+          <span class="num-wrap">
+            <input
+              class="num"
+              type="number"
+              min="0"
+              max="10240"
+              step="1"
+              :value="prefs.splitMb"
+              @change="setSplit(($event.target as HTMLInputElement).value)"
+            />
+            <span class="unit">MB</span>
+          </span>
+        </div>
+
+        <div class="pref-col">
+          <div class="col-head">
+            <span class="pref-label">{{ t("settings.password") }}</span>
+          </div>
+          <input
+            class="text"
+            type="password"
+            autocomplete="off"
+            spellcheck="false"
+            :value="prefs.password"
+            @change="setPassword(($event.target as HTMLInputElement).value)"
+          />
+          <p class="col-tip">{{ t("settings.password.tip") }}</p>
         </div>
 
         <label class="pref-row">
@@ -183,6 +248,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 </template>
 
 <style scoped>
+/* Keka 的偏好面板是深色的，跟着主窗口走，不再跟系统明暗切换 */
 .sheet-backdrop {
   position: fixed;
   inset: 0;
@@ -190,8 +256,23 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.16);
+  background: rgba(0, 0, 0, 0.4);
   z-index: 45;
+}
+
+/* 独立窗口形态：铺满整个窗口，不要圆角和阴影 */
+.embed {
+  position: fixed;
+  inset: 0;
+  display: flex;
+}
+
+.embed .sheet {
+  width: 100%;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .sheet {
@@ -200,17 +281,17 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   max-height: calc(100vh - 24px);
   display: flex;
   flex-direction: column;
-  border-radius: 12px;
-  background: var(--bg-content);
-  box-shadow:
-    0 0 0 0.5px rgba(0, 0, 0, 0.12),
-    0 18px 48px rgba(0, 0, 0, 0.24);
+  border-radius: 10px;
+  background: #2c2c30;
+  color: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
   overflow: hidden;
 }
 
 .sheet-head {
   flex: none;
-  padding: 14px 16px 6px;
+  padding: 13px 14px 4px;
 }
 
 .sheet-title {
@@ -223,14 +304,16 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 0 16px 12px;
+  padding: 0 14px 10px;
 }
 
 .pref-section {
-  margin: 12px 0 6px;
-  font-size: 11px;
+  margin: 12px 0 5px;
+  font-size: 10.5px;
   font-weight: 600;
-  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: rgba(255, 255, 255, 0.42);
 }
 
 .pref-row {
@@ -242,9 +325,25 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   padding: 2px 0;
 }
 
+.pref-col {
+  padding: 2px 0 4px;
+}
+
+.col-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.col-value {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.5);
+}
+
 .pref-label {
   font-size: 12px;
-  color: var(--text);
+  color: rgba(255, 255, 255, 0.88);
 }
 
 .popup {
@@ -252,25 +351,82 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   min-width: 108px;
   max-width: 190px;
   padding: 0 4px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 5px;
-  background: var(--bg-content);
+  background: #3a3a3f;
   font-family: inherit;
   font-size: 11px;
-  color: var(--text);
+  color: rgba(255, 255, 255, 0.9);
   cursor: default;
 }
 
-.popup.is-wide {
-  max-width: 200px;
-}
+.popup.is-wide { max-width: 200px; }
 
 .check {
   width: 14px;
   height: 14px;
   margin: 0;
-  accent-color: var(--accent);
+  accent-color: #0a84ff;
   cursor: default;
+}
+
+/* 压缩方法：Keka 那条带刻度的滑杆（原生控件在深色下太肥，自己画） */
+.slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 14px;
+  margin: 4px 0 0;
+  background: transparent;
+  cursor: default;
+}
+
+.slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: #f2f2f4;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+
+.ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.36);
+}
+
+.num-wrap { display: inline-flex; align-items: center; gap: 5px; }
+
+.num,
+.text {
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 5px;
+  background: #3a3a3f;
+  color: rgba(255, 255, 255, 0.9);
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.num { width: 64px; text-align: right; }
+.text { width: 100%; }
+
+.unit { font-size: 11px; color: rgba(255, 255, 255, 0.42); }
+
+.col-tip {
+  margin: 5px 0 0;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.34);
 }
 
 .sheet-foot {
@@ -279,18 +435,27 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 16px 12px;
+  padding: 9px 14px 11px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 .foot-note {
   margin: 0;
   font-size: 10px;
-  color: var(--text-tertiary, rgba(0, 0, 0, 0.38));
+  color: rgba(255, 255, 255, 0.34);
 }
 
-@media (prefers-color-scheme: dark) {
-  .popup {
-    border-color: rgba(255, 255, 255, 0.14);
-  }
+.sheet-foot .primary-button {
+  height: 24px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.9);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: default;
 }
+
+.sheet-foot .primary-button:hover { background: rgba(255, 255, 255, 0.16); }
 </style>

@@ -1,0 +1,441 @@
+<script setup lang="ts">
+/**
+ * 主窗口：Keka 的形态。
+ *
+ * 整窗就是一个任务队列——没有侧栏、没有列表、没有预览。
+ * 拖进来什么就干什么：文件/文件夹 → 按当前格式压缩；压缩包 → 解到它旁边。
+ * 右上角那颗格式按钮是唯一的常驻控件，其余都在设置里。
+ */
+import { computed, onMounted, ref } from "vue";
+import { getVersion } from "@tauri-apps/api/app";
+import { pickArchive, pickFiles } from "../api";
+import { usePrefsStore } from "../stores/prefs";
+import { useTasksStore } from "../stores/tasks";
+import { formatLabel, type Task } from "../stores/tasks";
+import { t } from "../i18n";
+import { basename } from "../types";
+
+const emit = defineEmits<{ settings: [] }>();
+
+const prefs = usePrefsStore();
+const tasks = useTasksStore();
+
+const version = ref("");
+onMounted(async () => {
+  try {
+    version.value = await getVersion();
+  } catch {
+    version.value = "";
+  }
+});
+
+/** 格式下拉：Keka 那颗按钮点开就是这张表 */
+const formatOpen = ref(false);
+
+const FORMATS = ["7z", "zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst"] as const;
+
+const currentFormat = computed(() => prefs.defaultFormat || "zip");
+
+async function chooseFormat(format: string) {
+  formatOpen.value = false;
+  await prefs.patch({ defaultFormat: format });
+}
+
+async function pickCompress() {
+  const files = await pickFiles(t("keka.pick.files"));
+  if (files.length) await tasks.compress(files);
+}
+
+async function pickExtract() {
+  const path = await pickArchive();
+  if (path) await tasks.extract(path);
+}
+
+function percent(task: Task): number {
+  if (task.bytesTotal > 0) {
+    return Math.min(100, Math.round((task.bytesDone / task.bytesTotal) * 100));
+  }
+  if (task.filesTotal > 0) {
+    return Math.min(100, Math.round((task.filesDone / task.filesTotal) * 100));
+  }
+  return task.status === "running" ? 0 : 100;
+}
+
+function titleOf(task: Task): string {
+  return task.kind === "create"
+    ? t("keka.task.creating", { name: task.name })
+    : t("keka.task.extracting", { name: task.name });
+}
+
+function subOf(task: Task): string {
+  if (task.status === "failed") return task.error;
+  if (task.status === "cancelled") return t("keka.done.cancelled");
+  if (task.status === "done") return task.message;
+  const pct = percent(task);
+  const file = task.current ? basename(task.current) : "";
+  return file ? `${pct}% · ${file}` : `${pct}%`;
+}
+
+function onTaskClick(task: Task) {
+  if (task.status === "done") void tasks.reveal(task);
+}
+</script>
+
+<template>
+  <section class="keka" :class="{ 'is-dragging': tasks.dragging }">
+    <header class="keka-head" data-tauri-drag-region>
+      <button
+        class="format"
+        type="button"
+        :aria-expanded="formatOpen"
+        :title="t('keka.format.tip')"
+        @click.stop="formatOpen = !formatOpen"
+      >
+        <span class="format-badge" :data-fmt="currentFormat">{{ formatLabel(currentFormat) }}</span>
+        <svg class="chev" width="8" height="5" viewBox="0 0 8 5" aria-hidden="true">
+          <path d="M1 1l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+        </svg>
+      </button>
+
+      <div v-if="formatOpen" class="format-menu" @click.stop>
+        <button
+          v-for="format in FORMATS"
+          :key="format"
+          type="button"
+          class="format-item"
+          :class="{ on: format === currentFormat }"
+          @click="chooseFormat(format)"
+        >
+          <span class="format-badge sm" :data-fmt="format">{{ formatLabel(format) }}</span>
+          <span>{{ formatLabel(format) }}</span>
+          <span v-if="format === currentFormat" class="tick">✓</span>
+        </button>
+      </div>
+    </header>
+
+    <div v-if="tasks.tasks.length" class="task-list" @click="formatOpen = false">
+      <article
+        v-for="task in tasks.tasks"
+        :key="task.id"
+        class="task"
+        :class="[task.status, { clickable: task.status === 'done' }]"
+        :title="task.status === 'done' ? t('keka.task.reveal') : task.dest"
+        @click="onTaskClick(task)"
+      >
+        <span class="task-icon" :data-kind="task.kind">
+          <svg width="16" height="18" viewBox="0 0 16 18" aria-hidden="true">
+            <path
+              d="M2 2.2c0-.7.5-1.2 1.2-1.2h6.1L14 5.9v9.9c0 .7-.5 1.2-1.2 1.2H3.2c-.7 0-1.2-.5-1.2-1.2z"
+              fill="currentColor"
+              opacity=".9"
+            />
+            <path d="M9.2 1v4.6h4.6" fill="none" stroke="#1c1c1e" stroke-width="1" />
+            <path d="M8 9v4m0 0l-1.5-1.6M8 13l1.5-1.6" fill="none" stroke="#fff" stroke-width="1.2" stroke-linecap="round" />
+          </svg>
+        </span>
+
+        <div class="task-main">
+          <div class="task-row">
+            <span class="task-title">{{ titleOf(task) }}</span>
+            <button
+              v-if="task.status === 'running'"
+              type="button"
+              class="task-stop"
+              :title="t('keka.task.cancel')"
+              @click.stop="tasks.cancel(task.id)"
+            >
+              <svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true">
+                <circle cx="6.5" cy="6.5" r="6" fill="none" stroke="currentColor" stroke-width="1" />
+                <path d="M4.4 4.4l4.2 4.2M8.6 4.4l-4.2 4.2" stroke="currentColor" stroke-width="1" stroke-linecap="round" />
+              </svg>
+            </button>
+            <span v-else-if="task.status === 'done'" class="task-check">✓</span>
+          </div>
+
+          <div v-if="task.status === 'running'" class="task-bar">
+            <i :style="{ width: `${percent(task)}%` }" />
+          </div>
+
+          <div class="task-sub" :class="{ bad: task.status === 'failed' }">{{ subOf(task) }}</div>
+        </div>
+      </article>
+    </div>
+
+    <div v-else class="empty">
+      <div class="empty-art">
+        <svg width="54" height="56" viewBox="0 0 54 56" aria-hidden="true">
+          <rect x="3" y="9" width="48" height="44" rx="7" fill="#333338" />
+          <rect x="3" y="9" width="48" height="9" rx="4.5" fill="#424248" />
+          <rect x="18" y="3" width="18" height="7" rx="3.5" fill="#4d4d54" />
+          <path d="M27 25v15m0 0l-5.5-5.5M27 40l5.5-5.5" fill="none" stroke="#94949a" stroke-width="2.3" stroke-linecap="round" />
+        </svg>
+      </div>
+      <p class="empty-title">{{ t("keka.empty.title") }}</p>
+      <p class="empty-hint">{{ t("keka.empty.hint", { format: formatLabel(currentFormat) }) }}</p>
+      <div class="empty-actions">
+        <button type="button" class="pill" @click="pickCompress">{{ t("keka.empty.compress") }}</button>
+        <button type="button" class="pill" @click="pickExtract">{{ t("keka.empty.extract") }}</button>
+      </div>
+    </div>
+
+    <footer class="keka-foot">
+      <span class="ver">{{ version ? `v${version}` : "" }}</span>
+      <button type="button" class="gear" :title="t('keka.settings')" @click="emit('settings')">
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M1.8 5.2h12.4M1.8 10.8h12.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+          <circle cx="6" cy="5.2" r="1.9" fill="#232326" stroke="currentColor" stroke-width="1.2" />
+          <circle cx="10.4" cy="10.8" r="1.9" fill="#232326" stroke="currentColor" stroke-width="1.2" />
+        </svg>
+      </button>
+    </footer>
+  </section>
+</template>
+
+<style scoped>
+.keka {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: #232326;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 13px;
+  overflow: hidden;
+  user-select: none;
+}
+
+.keka.is-dragging::after {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border: 1.5px dashed rgba(10, 132, 255, 0.75);
+  border-radius: 10px;
+  background: rgba(10, 132, 255, 0.08);
+  pointer-events: none;
+}
+
+.keka-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 46px;
+  padding: 0 12px;
+  flex: 0 0 auto;
+}
+
+.format {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 12px;
+  cursor: default;
+}
+
+.format:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.format-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: #5b6470;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.format-badge[data-fmt="7z"] { background: #b0602c; }
+.format-badge[data-fmt="zip"] { background: #5c6b7a; }
+.format-badge[data-fmt^="tar"] { background: #6a5b8a; }
+.format-badge.sm { min-width: 26px; height: 15px; font-size: 8.5px; }
+.format-badge[data-fmt^="tar"] { letter-spacing: 0; }
+
+.chev { color: rgba(255, 255, 255, 0.45); }
+
+.format-menu {
+  position: absolute;
+  top: 42px;
+  right: 10px;
+  z-index: 20;
+  width: 152px;
+  padding: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  background: #2c2c30;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+}
+
+.format-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+  text-align: left;
+  cursor: default;
+}
+
+.format-item:hover { background: rgba(255, 255, 255, 0.08); }
+.format-item.on { background: rgba(10, 132, 255, 0.22); }
+.format-item .tick { margin-left: auto; color: rgba(255, 255, 255, 0.6); }
+
+.task-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 10px 6px;
+}
+
+.task {
+  display: flex;
+  gap: 9px;
+  padding: 8px 8px 9px;
+  border-radius: 8px;
+}
+
+.task + .task { margin-top: 2px; }
+.task:hover { background: rgba(255, 255, 255, 0.04); }
+.task.clickable { cursor: pointer; }
+
+.task-icon {
+  flex: 0 0 auto;
+  width: 16px;
+  margin-top: 1px;
+  color: #6f7782;
+}
+
+.task-icon[data-kind="create"] { color: #7d8a99; }
+
+.task-main { flex: 1 1 auto; min-width: 0; }
+
+.task-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.task-title {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.94);
+}
+
+.task-stop,
+.gear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  cursor: default;
+  padding: 0;
+}
+
+.task-stop:hover { color: rgba(255, 255, 255, 0.8); }
+.task-check { color: #32d74b; font-size: 11px; }
+
+.task-bar {
+  height: 3px;
+  margin: 5px 0 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.task-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: #0a84ff;
+  transition: width 0.18s linear;
+}
+
+.task-sub {
+  margin-top: 2px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.42);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-sub.bad { color: #ff6961; }
+
+.empty {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 24px 18px;
+  text-align: center;
+}
+
+.empty-art { margin-bottom: 12px; opacity: 0.9; }
+
+.empty-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.empty-hint {
+  margin: 6px 0 14px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.4);
+}
+
+.empty-actions { display: flex; gap: 8px; }
+
+.pill {
+  height: 24px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 12px;
+  cursor: default;
+}
+
+.pill:hover { background: rgba(255, 255, 255, 0.12); }
+
+.keka-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 10px;
+  color: rgba(255, 255, 255, 0.38);
+  font-size: 10.5px;
+}
+
+.ver { margin-right: auto; }
+.gear:hover { color: rgba(255, 255, 255, 0.7); }
+</style>

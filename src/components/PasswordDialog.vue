@@ -158,4 +158,33 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
     background: rgba(255, 255, 255, 0.06);
   }
 }
+
+/* 主窗口现在常驻深色，弹层跟着走，不再看系统明暗 */
+.backdrop { background: rgba(0, 0, 0, 0.45); }
+.panel {
+  background: #2c2c30;
+  color: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+}
+.sub { color: rgba(255, 255, 255, 0.45); }
+.input {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: #3a3a3f;
+  color: rgba(255, 255, 255, 0.92);
+}
+.input:focus {
+  border-color: #0a84ff;
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.25);
+}
+.mini-button {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.88);
+}
+.primary-button { background: #0a84ff; }
+.notes {
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.75);
+}
 </style>

@@ -56,7 +56,8 @@ body {
   font-size: 13px;
   line-height: 1.38;
   color: var(--text);
-  background: var(--bg-content);
+  /* 主窗口常驻深色（Keka 形态），body 也压成同色，拉伸窗口时不闪白边 */
+  background: #232326;
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
