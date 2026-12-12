@@ -470,7 +470,7 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
 - **应用内自动更新**：`tauri-plugin-updater` + `tauri-plugin-process`。端点 `https://gitee.com/binsail/plico/raw/main/latest.json`，公钥写进 `tauri.conf.json`；私钥与密码放 `~/.config/plico/`（不进仓库）。
   - 检查更新先问插件（`latest.json`），拿到就弹卡片且能直接装；没拿到再退回 Gitee Release API（只能看说明）。两路都失败才报错。
   - 安装流程：下载 → 验 minisign 签名 → 解包到临时目录 → 替换 app → `relaunch()`。失败把错误写进提示条，不吞。
-- **dmg 与官网**：`scripts/package-dmg.sh` 用 Tauri 生成的 `bundle_dmg.sh`，源换成注入扩展之后的成品 app（`tauri build --bundles dmg` 打的是注入前的包，右键菜单会缺项）。官网 `site/index.html` 单文件、无外链资源，含下载、格式表、安装与 Gatekeeper 放行说明、CLI 用法。
+- **dmg 与官网**：`scripts/package-dmg.sh` 用 Tauri 生成的 `bundle_dmg.sh`，源换成注入扩展之后的成品 app（`tauri build --bundles dmg` 打的是注入前的包，右键菜单会缺项）。文案改为纯 markdown（`docs/site.md`）：下载、格式表、安装与 Gatekeeper 放行说明、CLI 用法；不发布在线页面，下载入口直接给 Gitee Release 列表。
 - **发版脚本** `scripts/release.sh`：打包 → 注入扩展重签 → 打 dmg → 重打 `.app.tar.gz` 并签名 → 生成 `latest.json` → 建 Gitee Release 传两个产物 → 提交推送。
 - **本轮踩到的坑**：
   - 全局 `.row` 是绝对定位的列表行样式，设置面板用了同名 class 直接重叠成一团；改成 `pref-row` 前缀。教训：全局样式里的通用名词（row/section/item）在 scoped 组件里要加前缀。
