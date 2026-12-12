@@ -501,3 +501,5 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
 **遗留**：任务行的「暂停」没做（后端只有 cancel）；压缩密码明文存 prefs，若要更稳当应走钥匙串。
 
 **最后一个坑**：设置窗口的「完成」点了没反应——窗口 label 是 `settings`，没写进 `capabilities/default.json` 的 `windows` 列表，于是 `getCurrentWindow().close()` 被权限层静默拒绝。把 `settings` 加进去并显式给 `core:window:allow-close` 后正常关闭。
+
+**补：打开方式里选不到 Plico（2026-12-12）**。现象是访达「打开方式 → 其他…」里 Plico 灰着、`添加` 不可用——因为 `Info.plist` 只有 `NSServices` 和 URL scheme，**没有任何 `CFBundleDocumentTypes`**，LaunchServices 认为它不能开文档。补了五组声明（zip、7z、tar 家族、单文件压缩流、rar），`LSHandlerRank` 统一 `Alternate`（做备选、不抢默认），`App.vue` 的 `RunEvent::Opened` 处理早就有了，所以声明完就能用。验证方式：`NSWorkspace.urlsForApplications(toOpen:)` 里出现 Plico，且 `open -b app.plico.desktop x.zip` 能解出内容。

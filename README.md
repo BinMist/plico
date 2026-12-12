@@ -44,6 +44,8 @@ cargo run -p plico-cli -- l tests/fixtures/sample.zip
 
 双击归档、Finder 里「用 Plico 打开」、把文件拖到 Dock 图标，都会走到同一个入口：包就解，非包就压。
 
+归档类型在 `src-tauri/Info.plist` 的 `CFBundleDocumentTypes` 里声明（zip / 7z / tar 家族 / gz·bz2·xz·zst / rar），`LSHandlerRank` 是 `Alternate`：只在「打开方式」里作为可选项出现，不去抢系统默认。改完这个文件必须重新打包并 `lsregister -f` 一次，访达的菜单才会认。
+
 ## 设置
 
 独立窗口（Keka 也是独立 Preferences），改一项存一项，没有保存按钮。存在 `~/Library/Application Support/app.plico.desktop/prefs.json`。
