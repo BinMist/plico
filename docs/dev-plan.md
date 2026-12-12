@@ -507,3 +507,9 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
 **补：顶部菜单中文化（2026-12-12）**。Tauri 默认给的是英文 `File/Edit/View/Window/Help`，跟 Keka 的中文菜单对不上。改成在 `setup` 里 `app.set_menu(build_menu(...))` 整份自建：应用菜单（关于/检查更新…/设置…/服务/隐藏/退出）、文件（打开归档…⌘O、选择文件以压缩…⇧⌘O、关闭窗口⌘W）、编辑（系统预置撤销/重做/剪切/拷贝/粘贴/全选）、窗口（最小化/缩放/前置窗口）、帮助。点击经 `on_menu_event` 分发：设置、关于、帮助直连 Rust，选文件和检查更新发 `menu://*` 事件给前端。系统自带的「全部关闭」「退出并保留窗口」原本也是英文，加 `CFBundleDevelopmentRegion=zh_CN` 与 `CFBundleLocalizations=[zh-Hans,en]` 后跟着变中文（这两条由 AppKit 插入，删不掉）。
 
 **补二：把窗口/帮助菜单交给系统（2026-12-12）**。第一版手写了「最小化 / 缩放 / 前置窗口」，跟 Keka 比少了填充、居中、移动与调整大小、全屏平铺和窗口列表——那些是 AppKit 给 `NSApp.windowsMenu` 自动补的，不是 Keka 自己画的。改成 `built.windows.set_as_windows_menu_for_nsapp()` + `built.help.set_as_help_menu_for_nsapp()` 之后一次全齐，本地化也跟着系统走；文件菜单按 Keka 改成「打开…（⌘O）/ 选择文件以压缩…（⇧⌘O）/ 关闭（⌘W）」，编辑补了删除。Keka 的「新建 / 新窗口 / 打开最近使用 / 保存 / 另存为 / 页面设置」属于文档模型，Plico 单窗口、无"打开态"，没跟。
+
+**技术债清理（2026-12-12）**，三处都是"看着能用、实际空转"的洞：
+
+- **`.001` 不认包**：`ARCHIVE_EXT` 只到 `.zst`，把 `a.zip.001` 拖进来会被当成普通文件去**压缩**——而引擎侧的 `materialize()` 早就支持按段拼接读取。补上 `.001`，同时加 `displayName()`，任务行显示 `a.zip` 而不是 `a.zip.001`（分卷序号不是名字的一部分）。验证：`plic a /tmp/spl.zip /tmp/src1 --split 1M` 造三段，`open -a Plico spl.zip.001` 得「解压 “spl.zip” / 已解压 2 个文件」。
+- **拼接缓存不回收**：`materialize()` 把整包拼到 `temp_dir()/plico-split-{hash}.bin` 且刻意不删（同一份分卷可能被反复打开），于是一个 3 GB 的分卷包就在临时目录里留一份 3 GB 副本，永不过期。`cleanup_split_cache()` 按 mtime 扫，超过 `tempKeepDays` 的删掉，和 `cleanup_drag_cache()` 一起在启动线程里跑。顺带发现 52 个 `plico-extract-only-dir-*`（P3 预览期产物，现在的代码已经没人写它），一并按同一阈值清。验证：把假文件 `touch -t 202612010000` 再重启，文件消失；一天内的缓存保留。
+- **历史只写不读**：`history::record_opened` 原来只在 `archive_info` 里调，P6 撤掉归档浏览器后就再没人调了，`opened` 永远是空的，而 `history.json` 一直在写。改成解压成功分支记录 + 压缩成功分支记 `record_created`，再 `refresh_menu()` 重建菜单；文件菜单里长出「最近打开」子菜单（前 8 条，空时一条 disabled 的「没有记录」），菜单项只带序号 `recent:<n>`，点击时现取路径后 `emit_to("main", "plico://open", path)`，复用前端既有的"包就解、别的就压"分流。`set_menu` 只能在主线程做，所以 `refresh_menu()` 绕一趟 `run_on_main_thread`。验证：解压后菜单立刻出现该包，点条目能重新解出一份。

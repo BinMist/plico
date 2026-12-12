@@ -74,7 +74,14 @@ interface ErrorPayload {
 const ARCHIVE_EXT = [
   ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst",
   ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst",
+  // 分卷包的第一段：引擎会去拼 .002…，界面这边只要认得它是个包
+  ".001",
 ];
+
+/** `a.7z.001` 显示成 `a.7z`：分卷序号不是名字的一部分 */
+function displayName(path: string): string {
+  return basename(path).replace(/\.001$/i, "");
+}
 
 /** 拖进来的东西是不是"可解的包"：按扩展名判断，Keka 也是这么分流的。 */
 export function isArchivePath(path: string): boolean {
@@ -265,7 +272,7 @@ export const useTasksStore = defineStore("tasks", {
           id,
           kind: "extract",
           status: "running",
-          name: basename(path),
+          name: displayName(path),
           dest: dirname(path),
           source: path,
           filesDone: 0,

@@ -459,6 +459,41 @@ fn cleanup_drag_cache(max_age: std::time::Duration) {
     }
 }
 
+/// 分卷拼接出来的 `plico-split-*.bin` 用完不删，靠启动时按年龄扫。
+///
+/// 拼好的整包还留着是因为同一份分卷可能被反复打开（解压、测试、再解压），
+/// 但没人清就等于每次解分卷都在 /tmp 里留一份原大小的副本。
+fn cleanup_split_cache(max_age: std::time::Duration) {
+    let root = std::env::temp_dir();
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        // 拼接缓存是文件；`plico-extract-only-dir-*` 是旧版本留下的目录，现在没人写了
+        let is_split = name.starts_with("plico-split-") && name.ends_with(".bin");
+        let is_stale_dir = name.starts_with("plico-extract-only-dir-");
+        if !is_split && !is_stale_dir {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if is_split && !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else { continue };
+        let Ok(age) = now.duration_since(modified) else { continue };
+        if age < max_age {
+            continue;
+        }
+        let _ = if is_split {
+            std::fs::remove_file(entry.path())
+        } else {
+            std::fs::remove_dir_all(entry.path())
+        };
+    }
+}
+
 #[tauri::command]
 fn prepare_drag(
     path: String,
@@ -689,6 +724,7 @@ fn create_archive(
                         report.files,
                         report.bytes,
                     );
+                    refresh_menu(&app);
                 }
                 let _ = window.emit(
                     "job://done",
@@ -787,6 +823,10 @@ fn extract_archive(
 
         match result {
             Ok(report) => {
+                // 解压成功才记「最近打开」，失败的不进列表
+                history::record_opened(&app, &path, report.files, report.bytes);
+                // 菜单里的列表要跟着变，set_menu 只能在主线程干
+                refresh_menu(&app);
                 // 解压完顺手在访达里定位目标目录：偏好在设置里，默认关
                 if prefs::load(&app).reveal_after_extract {
                     let _ = std::process::Command::new("open")
@@ -976,9 +1016,27 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<BuiltMenu> {
     let pick_files = MenuItemBuilder::with_id("pick-files", "选择文件以压缩…")
         .accelerator("CmdOrCtrl+Shift+O")
         .build(app)?;
+    // 最近打开：条目来自 history.json，解压成功后写入，最多列 8 条
+    let mut recent = SubmenuBuilder::new(app, "最近打开");
+    let opened = history::load(app).opened;
+    if opened.is_empty() {
+        let empty = MenuItemBuilder::with_id("recent-empty", "没有记录")
+            .enabled(false)
+            .build(app)?;
+        recent = recent.item(&empty);
+    } else {
+        for (index, item) in opened.iter().take(8).enumerate() {
+            let entry = MenuItemBuilder::with_id(format!("recent:{index}"), &item.name)
+                .build(app)?;
+            recent = recent.item(&entry);
+        }
+    }
+    let recent = recent.build()?;
+
     let close = PredefinedMenuItem::close_window(app, Some("关闭"))?;
     let file_menu = SubmenuBuilder::new(app, "文件")
         .item(&open_archive)
+        .item(&recent)
         .item(&pick_files)
         .separator()
         .item(&close)
@@ -1054,6 +1112,16 @@ fn on_menu_click(app: &tauri::AppHandle, id: &str) {
         "pick-files" => {
             let _ = app.emit_to("main", "menu://pick-files", ());
         }
+        // 最近打开：菜单里只带序号，路径现取，避免菜单把整条历史抄一遍
+        id if id.starts_with("recent:") => {
+            let Ok(index) = id["recent:".len()..].parse::<usize>() else {
+                return;
+            };
+            let Some(item) = history::load(app).opened.get(index).cloned() else {
+                return;
+            };
+            let _ = app.emit_to("main", "plico://open", item.path);
+        }
         "open-love" => {
             let _ = std::process::Command::new("open")
                 .arg("https://gitee.com/binsail/plico")
@@ -1078,6 +1146,23 @@ fn on_menu_click(app: &tauri::AppHandle, id: &str) {
         _ => {}
     }
 }
+
+/// 重建顶部菜单（「最近打开」变了就得重来一遍）。
+///
+/// 解压/压缩跑在后台线程，而 `set_menu` 必须回主线程做，所以绕一趟。
+#[cfg(target_os = "macos")]
+fn refresh_menu(app: &tauri::AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Ok(built) = build_menu(&handle) else { return };
+        let _ = handle.set_menu(built.menu);
+        let _ = built.windows.set_as_windows_menu_for_nsapp();
+        let _ = built.help.set_as_help_menu_for_nsapp();
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn refresh_menu(_app: &tauri::AppHandle) {}
 
 /// 检查更新：网络请求放到阻塞线程里，别卡住 UI。
 #[tauri::command]
@@ -1116,7 +1201,9 @@ pub fn run() {
             let keep_days = prefs::load(app.handle()).temp_keep_days;
             if keep_days > 0 {
                 std::thread::spawn(move || {
-                    cleanup_drag_cache(std::time::Duration::from_secs(u64::from(keep_days) * 86_400))
+                    let age = std::time::Duration::from_secs(u64::from(keep_days) * 86_400);
+                    cleanup_drag_cache(age);
+                    cleanup_split_cache(age);
                 });
             }
             if let Some(path) = std::env::args().skip(1).find(|arg| !arg.starts_with('-')) {
