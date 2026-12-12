@@ -12,7 +12,7 @@ import { invoke } from "@tauri-apps/api/core";
 import KekaWindow from "./components/KekaWindow.vue";
 import PasswordDialog from "./components/PasswordDialog.vue";
 import UpdateDialog from "./components/UpdateDialog.vue";
-import { pickArchive, pickFiles } from "./api";
+import { openBrowse, pickArchive, pickFiles } from "./api";
 import { usePrefsStore } from "./stores/prefs";
 import { isArchivePath, useTasksStore } from "./stores/tasks";
 import { useUpdateStore } from "./stores/update";
@@ -114,6 +114,10 @@ onMounted(async () => {
       listen("menu://open-archive", async () => {
         const path = await pickArchive();
         if (path) await tasks.extract(path);
+      }),
+      listen("menu://browse-archive", async () => {
+        const path = await pickArchive();
+        if (path) await openBrowse(path);
       }),
       listen("menu://pick-files", async () => {
         const files = await pickFiles(t("keka.pick.files"));

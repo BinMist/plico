@@ -266,3 +266,8 @@ export function newWindow(path?: string): Promise<void> {
 export function openExternalUrl(url: string): Promise<void> {
   return invoke<void>("open_external_url", { url });
 }
+
+/** 打开归档浏览窗口；已开着就换个包。 */
+export function openBrowse(path?: string): Promise<void> {
+  return invoke<void>("open_browse", { path: path ?? null });
+}

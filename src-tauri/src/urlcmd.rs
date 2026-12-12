@@ -26,6 +26,20 @@ pub fn handle(app: &AppHandle, url: &url::Url) {
         let result = match action.as_str() {
             "extract" => extract(&params, zh),
             "compress" => compress(&params, zh),
+            // 脚本/快捷指令直接开浏览窗口，不再过一道文件选择框
+            "browse" => match required(&params, "src") {
+                Ok(src) => {
+                    let shown = src.to_string_lossy().to_string();
+                    crate::open_browse_window(&app, Some(&shown)).and_then(|_| {
+                        Ok(if zh {
+                            format!("已打开 {shown}")
+                        } else {
+                            format!("Browsing {shown}")
+                        })
+                    })
+                }
+                Err(err) => Err(err),
+            },
             _ => Err(if zh {
                 format!("不认识的动作：{action}")
             } else {

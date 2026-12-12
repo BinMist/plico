@@ -1,0 +1,691 @@
+<script setup lang="ts">
+/**
+ * 归档浏览窗口（P7a）：只看、不挑。
+ *
+ * 主窗口是队列，这里是"打开看看"——列表按需从后端分页取，几十万条目也只
+ * 渲染视口里的那几十行。勾选与选择性解压留给 P7b，所以这里没有复选框。
+ */
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listArchive, openEntryExternally, readArchiveInfo } from "./api";
+import type { ArchiveInfo, Entry, SortField } from "./types";
+import { basename, humanSize, ratio } from "./types";
+import { t } from "./i18n";
+
+const ROW = 28;
+const CHUNK = 500;
+
+const win = getCurrentWindow();
+
+const path = ref("");
+const info = ref<ArchiveInfo | null>(null);
+const total = ref(0);
+const error = ref("");
+const needsPassword = ref(false);
+const password = ref("");
+const passwordInput = ref<HTMLInputElement | null>(null);
+
+const query = ref("");
+const sort = ref<SortField>(null);
+const desc = ref(false);
+const collapsed = ref<string[]>([]);
+
+const scroller = ref<HTMLElement | null>(null);
+const viewportH = ref(420);
+const scrollTop = ref(0);
+const selected = ref(-1);
+
+const chunks = ref(new Map<number, Entry[]>());
+const pending = new Set<number>();
+const generation = ref(0);
+
+/** 视口里该画的行区间；多给一行，滚动时不露白 */
+const first = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW)));
+const last = computed(() =>
+  Math.min(total.value, Math.ceil((scrollTop.value + viewportH.value) / ROW) + 1),
+);
+
+const rows = computed(() => {
+  const out: { index: number; entry: Entry | null }[] = [];
+  for (let i = first.value; i < last.value; i += 1) {
+    const chunk = chunks.value.get(Math.floor(i / CHUNK));
+    out.push({ index: i, entry: chunk?.[i % CHUNK] ?? null });
+  }
+  return out;
+});
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function nameOf(entry: Entry): string {
+  const trimmed = entry.path.endsWith("/") ? entry.path.slice(0, -1) : entry.path;
+  const idx = trimmed.lastIndexOf("/");
+  return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
+}
+
+/** 扁平路径算层级：`src/a.txt` 是第 1 层 */
+function depthOf(entry: Entry): number {
+  const trimmed = entry.path.endsWith("/") ? entry.path.slice(0, -1) : entry.path;
+  return trimmed.split("/").length - 1;
+}
+
+function isCollapsed(entry: Entry): boolean {
+  return collapsed.value.includes(entry.path);
+}
+
+async function fetchChunk(index: number) {
+  if (pending.has(index) || chunks.value.has(index)) return;
+  const gen = generation.value;
+  pending.add(index);
+  try {
+    const page = await listArchive(
+      path.value,
+      index * CHUNK,
+      CHUNK,
+      query.value,
+      sort.value,
+      desc.value,
+      collapsed.value,
+      password.value || null,
+    );
+    if (gen !== generation.value) return;
+    total.value = page.total;
+    const next = new Map(chunks.value);
+    next.set(index, page.entries);
+    chunks.value = next;
+    ensure();
+  } catch (err) {
+    if (gen === generation.value) error.value = message(err);
+  } finally {
+    pending.delete(index);
+  }
+}
+
+/** 把视口盖到的块都排上队 */
+function ensure() {
+  const from = Math.floor(first.value / CHUNK);
+  const to = Math.floor(Math.max(first.value, last.value - 1) / CHUNK);
+  for (let i = from; i <= to; i += 1) void fetchChunk(i);
+}
+
+function resetScroll() {
+  scrollTop.value = 0;
+  if (scroller.value) scroller.value.scrollTop = 0;
+  selected.value = -1;
+}
+
+async function loadFirstPage() {
+  const gen = generation.value;
+  const page = await listArchive(
+    path.value,
+    0,
+    CHUNK,
+    query.value,
+    sort.value,
+    desc.value,
+    collapsed.value,
+    password.value || null,
+  );
+  if (gen !== generation.value) return;
+  total.value = page.total;
+  const next = new Map(chunks.value);
+  next.set(0, page.entries);
+  chunks.value = next;
+  ensure();
+}
+
+/** 换包 / 换筛选条件：作废在途请求，清块，取第一页 */
+async function reload(fresh: boolean) {
+  generation.value += 1;
+  chunks.value = new Map();
+  pending.clear();
+  total.value = 0;
+  error.value = "";
+  if (fresh) {
+    info.value = null;
+    resetScroll();
+  }
+  if (!path.value) return;
+  try {
+    if (fresh) info.value = await readArchiveInfo(path.value, password.value || null);
+    if (info.value?.headerEncrypted && !password.value) {
+      needsPassword.value = true;
+      await nextTick();
+      passwordInput.value?.focus();
+      return;
+    }
+    needsPassword.value = false;
+    await loadFirstPage();
+  } catch (err) {
+    error.value = message(err);
+    if (/密码/.test(error.value)) {
+      needsPassword.value = true;
+      await nextTick();
+      passwordInput.value?.focus();
+    }
+  }
+}
+
+async function open(target: string) {
+  if (!target) return;
+  password.value = "";
+  collapsed.value = [];
+  query.value = "";
+  sort.value = null;
+  desc.value = false;
+  path.value = target;
+  void win.setTitle(`Plico — ${basename(target)}`);
+  await reload(true);
+}
+
+function unlock() {
+  if (!password.value) return;
+  void reload(true);
+}
+
+function toggleDir(entry: Entry) {
+  if (!entry.isDir) return;
+  const next = collapsed.value.includes(entry.path)
+    ? collapsed.value.filter((item) => item !== entry.path)
+    : [...collapsed.value, entry.path];
+  collapsed.value = next;
+  resetScroll();
+  void reload(false);
+}
+
+function chooseSort(field: Exclude<SortField, null>) {
+  if (sort.value === field) desc.value = !desc.value;
+  else {
+    sort.value = field;
+    desc.value = false;
+  }
+}
+
+function onRowClick(index: number) {
+  selected.value = index;
+}
+
+async function onRowDouble(row: { index: number; entry: Entry | null }) {
+  const entry = row.entry;
+  if (!entry) return;
+  if (entry.isDir) {
+    toggleDir(entry);
+    return;
+  }
+  try {
+    await openEntryExternally(path.value, entry.path, password.value || null);
+  } catch (err) {
+    error.value = message(err);
+  }
+}
+
+function onScroll() {
+  const el = scroller.value;
+  if (!el) return;
+  scrollTop.value = el.scrollTop;
+  ensure();
+}
+
+function scrollToIndex(index: number) {
+  const el = scroller.value;
+  if (!el) return;
+  const top = index * ROW;
+  if (top < el.scrollTop) el.scrollTop = top;
+  else if (top + ROW > el.scrollTop + viewportH.value) el.scrollTop = top + ROW - viewportH.value;
+}
+
+function move(delta: number) {
+  if (total.value === 0) return;
+  const next = Math.min(total.value - 1, Math.max(0, (selected.value < 0 ? 0 : selected.value) + delta));
+  selected.value = next;
+  scrollToIndex(next);
+}
+
+async function onKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    if (query.value) {
+      query.value = "";
+      return;
+    }
+    void win.close();
+    return;
+  }
+  if (event.key === "f" && (event.metaKey || event.ctrlKey)) {
+    event.preventDefault();
+    document.querySelector<HTMLInputElement>(".filter")?.focus();
+    return;
+  }
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    move(event.key === "ArrowDown" ? 1 : -1);
+    return;
+  }
+  if (event.key === "Home" || event.key === "End") {
+    event.preventDefault();
+    move(event.key === "Home" ? -total.value : total.value);
+    return;
+  }
+  if (event.key === "Return") {
+    const entry = chunks.value.get(Math.floor(selected.value / CHUNK))?.[selected.value % CHUNK];
+    if (entry) await onRowDouble({ index: selected.value, entry });
+  }
+}
+
+let filterTimer = 0;
+watch(query, () => {
+  window.clearTimeout(filterTimer);
+  filterTimer = window.setTimeout(() => {
+    resetScroll();
+    void reload(false);
+  }, 180);
+});
+
+watch([sort, desc], () => {
+  resetScroll();
+  void reload(false);
+});
+
+let offs: Array<() => void> = [];
+
+onMounted(async () => {
+  window.addEventListener("keydown", onKeydown);
+  const measure = () => {
+    const el = scroller.value;
+    if (el) viewportH.value = el.clientHeight;
+    ensure();
+  };
+  measure();
+  window.addEventListener("resize", measure);
+
+  offs.push(await listen<string>("browse://open", (event) => void open(event.payload)));
+
+  const pendingPath = await invoke<string | null>("take_pending_open").catch(() => null);
+  if (pendingPath) await open(pendingPath);
+});
+
+onUnmounted(() => {
+  window.removeEventListener("keydown", onKeydown);
+  window.clearTimeout(filterTimer);
+  offs.forEach((off) => off());
+  offs = [];
+});
+
+const header = computed(() => {
+  if (!info.value) return "";
+  const parts = [info.value.format, t("browse.count", { n: info.value.entryCount })];
+  if (info.value.totalSize) parts.push(humanSize(info.value.totalSize));
+  if (info.value.totalSize && info.value.totalCompressed) {
+    parts.push(t("browse.ratio", { n: ratio(info.value).toFixed(2) }));
+  }
+  return parts.join(" · ");
+});
+</script>
+
+<template>
+  <div class="browse">
+    <header class="head" data-tauri-drag-region>
+      <div class="head-main">
+        <div class="file" :title="path">{{ basename(path) || "Plico" }}</div>
+        <div class="meta">{{ header }}</div>
+      </div>
+      <input
+        v-model="query"
+        class="filter"
+        type="search"
+        spellcheck="false"
+        :placeholder="t('browse.filter')"
+      />
+    </header>
+
+    <div class="cols">
+      <button class="col name" @click="chooseSort('name')">
+        {{ t("app.column.name") }}
+        <span v-if="sort === 'name'" class="tick">{{ desc ? "▼" : "▲" }}</span>
+      </button>
+      <button class="col size" @click="chooseSort('size')">
+        {{ t("app.column.size") }}
+        <span v-if="sort === 'size'" class="tick">{{ desc ? "▼" : "▲" }}</span>
+      </button>
+      <button class="col packed" @click="chooseSort('compressed')">
+        {{ t("app.column.compressed") }}
+        <span v-if="sort === 'compressed'" class="tick">{{ desc ? "▼" : "▲" }}</span>
+      </button>
+      <div class="col time">{{ t("app.column.modified") }}</div>
+    </div>
+
+    <div ref="scroller" class="scroller" @scroll.passive="onScroll">
+      <div class="canvas" :style="{ height: `${total * ROW}px` }">
+        <div
+          v-for="row in rows"
+          :key="row.index"
+          class="row"
+          :class="{ on: row.index === selected, dir: row.entry?.isDir }"
+          :style="{ transform: `translateY(${row.index * ROW}px)` }"
+          @click="onRowClick(row.index)"
+          @dblclick="onRowDouble(row)"
+        >
+          <div class="cell name" :style="{ paddingLeft: `${8 + (row.entry ? depthOf(row.entry) * 14 : 0)}px` }">
+            <span v-if="row.entry?.isDir" class="chev" :class="{ closed: isCollapsed(row.entry) }">▾</span>
+            <span v-else class="chev placeholder" />
+            <span class="label">{{ row.entry ? nameOf(row.entry) : "" }}</span>
+          </div>
+          <div class="cell size">{{ row.entry && !row.entry.isDir ? humanSize(row.entry.size) : "" }}</div>
+          <div class="cell packed">
+            {{ row.entry && !row.entry.isDir && row.entry.compressed ? humanSize(row.entry.compressed) : "" }}
+          </div>
+          <div class="cell time">{{ row.entry?.mtime ? new Date(row.entry.mtime * 1000).toLocaleString() : "" }}</div>
+        </div>
+      </div>
+
+      <div v-if="needsPassword" class="overlay">
+        <p class="lock-text">{{ t("browse.locked") }}</p>
+        <div class="lock-row">
+          <input
+            ref="passwordInput"
+            v-model="password"
+            class="lock-input"
+            type="password"
+            :placeholder="t('browse.password')"
+            @keydown.enter="unlock"
+          />
+          <button class="lock-btn" @click="unlock">{{ t("browse.unlock") }}</button>
+        </div>
+        <p v-if="error" class="lock-error">{{ error }}</p>
+      </div>
+
+      <div v-else-if="error" class="overlay">
+        <p class="lock-text">{{ t("browse.error") }}</p>
+        <p class="lock-error">{{ error }}</p>
+      </div>
+
+      <div v-else-if="!total && !needsPassword" class="overlay">
+        <p class="lock-text">{{ t("browse.empty") }}</p>
+      </div>
+    </div>
+
+    <footer class="foot">
+      <span>{{ t("browse.hint") }}</span>
+      <span v-if="total">{{ t("browse.count", { n: total }) }}</span>
+    </footer>
+  </div>
+</template>
+
+<style scoped>
+.browse {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: #232326;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 13px;
+  user-select: none;
+  overflow: hidden;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 0 0 auto;
+  height: 54px;
+  padding: 0 14px 0 84px;
+}
+
+.head-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.file {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.meta {
+  margin-top: 1px;
+  color: rgba(255, 255, 255, 0.45);
+  font-size: 11px;
+}
+
+.filter {
+  flex: 0 0 auto;
+  width: 168px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.filter:focus {
+  border-color: rgba(10, 132, 255, 0.65);
+  background: rgba(10, 132, 255, 0.1);
+}
+
+.filter::placeholder {
+  color: rgba(255, 255, 255, 0.35);
+}
+
+.cols {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 14px;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 11px;
+}
+
+.col {
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.cols .name {
+  flex: 1;
+  min-width: 0;
+}
+
+.cols .size {
+  width: 84px;
+  text-align: right;
+}
+
+.cols .packed {
+  width: 84px;
+  text-align: right;
+}
+
+.cols .time {
+  width: 148px;
+  text-align: right;
+}
+
+.tick {
+  margin-left: 3px;
+  font-size: 8px;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.scroller {
+  position: relative;
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.canvas {
+  position: relative;
+  width: 100%;
+}
+
+.row {
+  /* 全局 styles.css 里 `.row` 是浅色主题的，这里要压回来 */
+  color: inherit;
+  -webkit-user-drag: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 4px;
+  cursor: default;
+}
+
+.row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.row.on {
+  background: rgba(10, 132, 255, 0.22);
+}
+
+.cell {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+
+.row .name {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.row .size,
+.row .packed {
+  width: 84px;
+  text-align: right;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.row .time {
+  width: 148px;
+  text-align: right;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 11px;
+}
+
+.chev {
+  width: 10px;
+  flex: 0 0 10px;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 9px;
+  transition: transform 0.12s ease;
+}
+
+.chev.closed {
+  transform: rotate(-90deg);
+}
+
+.chev.placeholder {
+  visibility: hidden;
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 0 32px;
+  text-align: center;
+  background: rgba(35, 35, 38, 0.9);
+}
+
+.lock-text {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 12px;
+}
+
+.lock-row {
+  display: flex;
+  gap: 8px;
+}
+
+.lock-input {
+  width: 180px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.35);
+  color: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.lock-input:focus {
+  border-color: rgba(10, 132, 255, 0.65);
+}
+
+.lock-btn {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: #0a84ff;
+  color: #fff;
+  font-size: 12px;
+  cursor: default;
+}
+
+.lock-error {
+  margin: 0;
+  color: #ff6b6b;
+  font-size: 11px;
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.36);
+  font-size: 11px;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 6px;
+  background-clip: content-box;
+  background-color: rgba(255, 255, 255, 0.22);
+}
+</style>

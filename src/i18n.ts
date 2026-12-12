@@ -28,6 +28,7 @@ const zh = {
   "app.column.name": "名称",
   "app.column.size": "大小",
   "app.column.compressed": "压缩后",
+  "app.column.modified": "修改时间",
   "app.collapse.all": "全部收起",
   "app.collapse.expand": "全部展开",
   "app.collapse.hint": "收起所有目录",
@@ -213,6 +214,17 @@ const zh = {
   "settings.password": "压缩密码",
   "settings.password.tip": "留空不加密；以明文存在本机设置里",
   "settings.aria": "设置",
+  "browse.everything": "全部",
+  "browse.filter": "筛选条目",
+  "browse.count": "{n} 个条目",
+  "browse.ratio": "压缩比 {n}×",
+  "browse.empty": "这个包里没有条目",
+  "browse.locked": "这个包加密了文件名，输密码才能列出来",
+  "browse.password": "密码",
+  "browse.unlock": "解锁",
+  "browse.hint": "双击文件用系统应用打开，双击文件夹展开或收起",
+  "browse.open": "打开",
+  "browse.error": "打不开这个包",
 } as const;
 
 export type Key = keyof typeof zh;
@@ -234,6 +246,7 @@ const en: Record<Key, string> = {
   "app.column.name": "Name",
   "app.column.size": "Size",
   "app.column.compressed": "Compressed",
+  "app.column.modified": "Modified",
   "app.collapse.all": "Collapse All",
   "app.collapse.expand": "Expand All",
   "app.collapse.hint": "Collapse all folders",
@@ -419,6 +432,17 @@ const en: Record<Key, string> = {
   "settings.password": "Password",
   "settings.password.tip": "Empty means no encryption; stored in plain text on this Mac",
   "settings.aria": "Settings",
+  "browse.everything": "All",
+  "browse.filter": "Filter entries",
+  "browse.count": "{n} entries",
+  "browse.ratio": "Ratio {n}×",
+  "browse.empty": "This archive is empty",
+  "browse.locked": "Filenames are encrypted — enter the password to list them",
+  "browse.password": "Password",
+  "browse.unlock": "Unlock",
+  "browse.hint": "Double-click a file to open it in its default app; a folder to expand or collapse",
+  "browse.open": "Open",
+  "browse.error": "Cannot open this archive",
 };
 
 const dict: Record<Locale, Record<Key, string>> = { zh, en };

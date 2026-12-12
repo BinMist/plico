@@ -16,3 +16,5 @@ sevenz-rust = { version = "0.6.1", features = ["compress", "aes256"] }
 bzip2 = "0.6.1"
 xz2 = "0.1.7"
 zstd = "0.14.5"
+# zip 存的是"本地墙钟"，换算成 UTC 得问一句系统时区偏移
+libc = "0.2"

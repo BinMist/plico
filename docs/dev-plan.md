@@ -513,3 +513,13 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
 - **`.001` 不认包**：`ARCHIVE_EXT` 只到 `.zst`，把 `a.zip.001` 拖进来会被当成普通文件去**压缩**——而引擎侧的 `materialize()` 早就支持按段拼接读取。补上 `.001`，同时加 `displayName()`，任务行显示 `a.zip` 而不是 `a.zip.001`（分卷序号不是名字的一部分）。验证：`plic a /tmp/spl.zip /tmp/src1 --split 1M` 造三段，`open -a Plico spl.zip.001` 得「解压 “spl.zip” / 已解压 2 个文件」。
 - **拼接缓存不回收**：`materialize()` 把整包拼到 `temp_dir()/plico-split-{hash}.bin` 且刻意不删（同一份分卷可能被反复打开），于是一个 3 GB 的分卷包就在临时目录里留一份 3 GB 副本，永不过期。`cleanup_split_cache()` 按 mtime 扫，超过 `tempKeepDays` 的删掉，和 `cleanup_drag_cache()` 一起在启动线程里跑。顺带发现 52 个 `plico-extract-only-dir-*`（P3 预览期产物，现在的代码已经没人写它），一并按同一阈值清。验证：把假文件 `touch -t 202612010000` 再重启，文件消失；一天内的缓存保留。
 - **历史只写不读**：`history::record_opened` 原来只在 `archive_info` 里调，P6 撤掉归档浏览器后就再没人调了，`opened` 永远是空的，而 `history.json` 一直在写。改成解压成功分支记录 + 压缩成功分支记 `record_created`，再 `refresh_menu()` 重建菜单；文件菜单里长出「最近打开」子菜单（前 8 条，空时一条 disabled 的「没有记录」），菜单项只带序号 `recent:<n>`，点击时现取路径后 `emit_to("main", "plico://open", path)`，复用前端既有的"包就解、别的就压"分流。`set_menu` 只能在主线程做，所以 `refresh_menu()` 绕一趟 `run_on_main_thread`。验证：解压后菜单立刻出现该包，点条目能重新解出一份。
+
+**P7a・归档浏览（2026-12-12）**
+
+- 主窗口仍然是 Keka 那个队列形态，浏览走独立窗口（label `browse`，`index.html?view=browse`，760×540）。只开一个：已经开着就复用，换包靠 `browse://open` 事件推路径过去，后端每个窗口只有一份归档缓存槽，开多了纯浪费。
+- 列表是虚拟滚动 + 分页：前端按 `offset/limit` 每次拿 500 条，按 28px 固定行高只渲染视口内那十几行。5 万条目的 zip 打开即时，翻页不掉帧（AX 树里始终只有 16 行，可作证）。
+- 目录用扁平路径 + `collapsed` 集合折叠，后端 `view_indices` 已经把折叠、筛选、排序都算成一条索引序列并带缓存键，前端只管拿区间。
+- 双击文件 → `open_entry_externally` 用系统默认应用打开；`-mhe=on` 的包先问密码（`readArchiveInfo` 的 `headerEncrypted`），输对了再列。
+- 顺手补了 zip 条目的修改时间：zip 存的是 DOS 格式的本地墙钟，之前一直 `mtime: None`，所以时间列只有 tar/7z/rar 有值。`msdos_to_unix()` 先按 UTC 算天数再减系统时区偏移（`libc::localtime_r` 的 `tm_gmtoff`），`days_from_civil` 自己写，不为几行日期换算拉日期库。
+- 入口三个：菜单「文件 → 浏览归档…」（⌘B，走 `menu://browse-archive` 到前端选包）、双击主窗口里解压完的任务行、`plico://browse?src=<路径>`（给脚本和快捷指令用，也是这轮验证的主要手段）。
+- 踩坑：全局 `styles.css` 里的 `.row` 是浅色主题的（`color: var(--text)` 近黑），在深色浏览窗里把文件名压成一片黑，得在组件里 `color: inherit` 压回来。另外 `setTitle` 需要 `core:window:allow-set-title`，否则窗口标题一直停在 "Plico"。

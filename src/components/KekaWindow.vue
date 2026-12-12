@@ -8,7 +8,7 @@
  */
 import { computed, onMounted, ref } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
-import { pickArchive, pickFiles } from "../api";
+import { openBrowse, pickArchive, pickFiles } from "../api";
 import { usePrefsStore } from "../stores/prefs";
 import { useTasksStore } from "../stores/tasks";
 import { formatLabel, type Task } from "../stores/tasks";
@@ -76,6 +76,12 @@ function subOf(task: Task): string {
   return file ? `${pct}% · ${file}` : `${pct}%`;
 }
 
+/** 双击解压任务：开归档浏览窗口看看里面到底有什么 */
+function onTaskDouble(task: Task) {
+  if (task.kind !== "extract" || task.status === "running") return;
+  void openBrowse(task.source);
+}
+
 function onTaskClick(task: Task) {
   if (task.status === "done") void tasks.reveal(task);
 }
@@ -121,6 +127,7 @@ function onTaskClick(task: Task) {
         :class="[task.status, { clickable: task.status === 'done' }]"
         :title="task.status === 'done' ? t('keka.task.reveal') : task.dest"
         @click="onTaskClick(task)"
+        @dblclick="onTaskDouble(task)"
       >
         <span class="task-icon" :data-kind="task.kind">
           <svg width="16" height="18" viewBox="0 0 16 18" aria-hidden="true">

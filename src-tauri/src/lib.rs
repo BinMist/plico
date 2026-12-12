@@ -893,6 +893,49 @@ fn open_settings(app: tauri::AppHandle) -> Result<(), String> {
     .map_err(|err| err.to_string())
 }
 
+/// 打开归档浏览窗口（P7a）。
+///
+/// 只开一个：已经有 browse 就用现成的，换个包靠 `browse://open` 事件推过去，
+/// 免得开一堆窗口各自持有一份归档缓存。
+#[tauri::command]
+fn open_browse(
+    app: tauri::AppHandle,
+    path: Option<String>,
+) -> Result<(), String> {
+    open_browse_window(&app, path.as_deref())
+}
+
+/// 开/复用浏览窗口。命令和 `plico://browse` 共用这一份，免得两处各写一遍。
+pub fn open_browse_window(app: &tauri::AppHandle, path: Option<&str>) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("browse") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        if let Some(target) = path {
+            let _ = window.emit("browse://open", target.to_string());
+        }
+        return Ok(());
+    }
+    if let Some(target) = path {
+        if let Some(state) = app.try_state::<PendingOpen>() {
+            if let Ok(mut slot) = state.0.lock() {
+                slot.insert("browse".to_string(), target.to_string());
+            }
+        }
+    }
+    tauri::WebviewWindowBuilder::new(
+        app,
+        "browse",
+        tauri::WebviewUrl::App("index.html?view=browse".into()),
+    )
+    .title("Plico")
+    .inner_size(760.0, 540.0)
+    .min_inner_size(520.0, 360.0)
+    .resizable(true)
+    .build()
+    .map(|_| ())
+    .map_err(|err| err.to_string())
+}
+
 /// 新开一个任务窗口（⌘N）。
 ///
 /// 每个窗口各有自己的前端 store 与后端缓存槽，互不影响；带 `path` 时
@@ -1016,6 +1059,9 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<BuiltMenu> {
     let pick_files = MenuItemBuilder::with_id("pick-files", "选择文件以压缩…")
         .accelerator("CmdOrCtrl+Shift+O")
         .build(app)?;
+    let browse = MenuItemBuilder::with_id("browse-archive", "浏览归档…")
+        .accelerator("CmdOrCtrl+B")
+        .build(app)?;
     // 最近打开：条目来自 history.json，解压成功后写入，最多列 8 条
     let mut recent = SubmenuBuilder::new(app, "最近打开");
     let opened = history::load(app).opened;
@@ -1036,6 +1082,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<BuiltMenu> {
     let close = PredefinedMenuItem::close_window(app, Some("关闭"))?;
     let file_menu = SubmenuBuilder::new(app, "文件")
         .item(&open_archive)
+        .item(&browse)
         .item(&recent)
         .item(&pick_files)
         .separator()
@@ -1108,6 +1155,9 @@ fn on_menu_click(app: &tauri::AppHandle, id: &str) {
         }
         "open-archive" => {
             let _ = app.emit_to("main", "menu://open-archive", ());
+        }
+        "browse-archive" => {
+            let _ = app.emit_to("main", "menu://browse-archive", ());
         }
         "pick-files" => {
             let _ = app.emit_to("main", "menu://pick-files", ());
@@ -1225,6 +1275,7 @@ pub fn run() {
             copy_to_clipboard,
             prepare_drag,
             take_pending_open,
+            open_browse,
             extract_archive,
             create_archive,
             resolve_archive_path,
