@@ -367,8 +367,23 @@ const header = computed(() => {
           @click="onRowClick(row.index)"
           @dblclick="onRowDouble(row)"
         >
-          <div class="cell name" :style="{ paddingLeft: `${8 + (row.entry ? depthOf(row.entry) * 14 : 0)}px` }">
-            <span v-if="row.entry?.isDir" class="chev" :class="{ closed: isCollapsed(row.entry) }">▾</span>
+          <div class="cell name" :style="{ paddingLeft: `${8 + (row.entry ? depthOf(row.entry) * 16 : 0)}px` }">
+            <svg
+              v-if="row.entry?.isDir"
+              class="chev"
+              :class="{ closed: isCollapsed(row.entry) }"
+              viewBox="0 0 12 12"
+              aria-hidden="true"
+            >
+              <path
+                d="M2.75 4.5 6 7.75 9.25 4.5"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
             <span v-else class="chev placeholder" />
             <span class="label">{{ row.entry ? nameOf(row.entry) : "" }}</span>
           </div>
@@ -588,10 +603,10 @@ const header = computed(() => {
 }
 
 .chev {
-  width: 10px;
-  flex: 0 0 10px;
-  color: rgba(255, 255, 255, 0.5);
-  font-size: 9px;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  color: rgba(255, 255, 255, 0.58);
   transition: transform 0.12s ease;
 }
 
