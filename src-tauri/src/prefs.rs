@@ -29,6 +29,8 @@ pub struct Prefs {
     pub temp_keep_days: u32,
     /// 列表里是否显示条目所在的路径
     pub show_path_hint: bool,
+    /// 解压时是否先建一个与归档同名的文件夹（Keka 默认这么做）
+    pub extract_into_folder: bool,
     /// 压缩强度 0–9：0 存储、5 正常、9 极致
     pub level: u32,
     /// 分卷大小（MB），0 表示不分卷
@@ -49,6 +51,7 @@ impl Default for Prefs {
             auto_check_update: true,
             temp_keep_days: 1,
             show_path_hint: true,
+            extract_into_folder: true,
             level: 5,
             split_mb: 0,
             password: String::new(),

@@ -60,7 +60,10 @@ function levelLabel(level: number): string {
   return t("settings.level.slow");
 }
 
-function toggle(key: "autoCheckUpdate" | "showPathHint" | "revealAfterExtract" | "excludeMac" | "verify", value: boolean) {
+function toggle(
+  key: "autoCheckUpdate" | "showPathHint" | "revealAfterExtract" | "extractIntoFolder" | "excludeMac" | "verify",
+  value: boolean,
+) {
   void prefs.patch({ [key]: value } as never);
 }
 
@@ -122,6 +125,16 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
             <option value="overwrite">{{ t("settings.conflict.overwrite") }}</option>
           </select>
         </div>
+
+        <label class="pref-row">
+          <span class="pref-label">{{ t("settings.intoFolder") }}</span>
+          <input
+            class="check"
+            type="checkbox"
+            :checked="prefs.extractIntoFolder"
+            @change="toggle('extractIntoFolder', ($event.target as HTMLInputElement).checked)"
+          />
+        </label>
 
         <label class="pref-row">
           <span class="pref-label">{{ t("settings.reveal") }}</span>

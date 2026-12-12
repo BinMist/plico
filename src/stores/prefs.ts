@@ -21,6 +21,8 @@ export interface Prefs {
   autoCheckUpdate: boolean;
   tempKeepDays: number;
   showPathHint: boolean;
+  /** 解压时先建同名文件夹，而不是直接铺在当前目录 */
+  extractIntoFolder: boolean;
   /** 压缩强度 0–9 */
   level: number;
   /** 分卷 MB，0 不分卷 */
@@ -40,6 +42,7 @@ export const DEFAULT_PREFS: Prefs = {
   autoCheckUpdate: true,
   tempKeepDays: 1,
   showPathHint: true,
+  extractIntoFolder: true,
   level: 5,
   splitMb: 0,
   password: "",
@@ -90,6 +93,7 @@ export const usePrefsStore = defineStore("prefs", {
         excludeMac: this.excludeMac,
         verify: this.verify,
         revealAfterExtract: this.revealAfterExtract,
+        extractIntoFolder: this.extractIntoFolder,
         autoCheckUpdate: this.autoCheckUpdate,
         tempKeepDays: this.tempKeepDays,
         showPathHint: this.showPathHint,

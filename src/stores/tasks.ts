@@ -107,6 +107,14 @@ function stem(path: string): string {
   return hit ? name.slice(0, name.length - hit.length) : name;
 }
 
+/** 归档名去掉分卷序号与扩展名：`a.tar.gz.001` → `a` */
+function archiveStem(path: string): string {
+  const name = displayName(path);
+  const lower = name.toLowerCase();
+  const hit = ARCHIVE_EXT.find((ext) => lower.endsWith(ext) && lower.length > ext.length);
+  return hit ? name.slice(0, name.length - hit.length) : name;
+}
+
 /** 格式 → 落盘扩展名 */
 const EXT_OF: Record<CreateFormat, string> = {
   zip: ".zip",
@@ -261,9 +269,12 @@ export const useTasksStore = defineStore("tasks", {
     async extract(path: string, password?: string) {
       const prefs = usePrefsStore();
       try {
+        // 目标目录：默认先建同名文件夹（Keka 的做法），偏好里可以关掉
+        const into = dirname(path);
+        const dest = prefs.extractIntoFolder ? `${into}/${archiveStem(path)}` : into;
         const id = await extractArchive(
           path,
-          dirname(path),
+          dest,
           prefs.conflict,
           undefined,
           password,
@@ -273,7 +284,7 @@ export const useTasksStore = defineStore("tasks", {
           kind: "extract",
           status: "running",
           name: displayName(path),
-          dest: dirname(path),
+          dest,
           source: path,
           filesDone: 0,
           filesTotal: 0,

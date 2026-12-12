@@ -523,3 +523,15 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
 - 顺手补了 zip 条目的修改时间：zip 存的是 DOS 格式的本地墙钟，之前一直 `mtime: None`，所以时间列只有 tar/7z/rar 有值。`msdos_to_unix()` 先按 UTC 算天数再减系统时区偏移（`libc::localtime_r` 的 `tm_gmtoff`），`days_from_civil` 自己写，不为几行日期换算拉日期库。
 - 入口三个：菜单「文件 → 浏览归档…」（⌘B，走 `menu://browse-archive` 到前端选包）、双击主窗口里解压完的任务行、`plico://browse?src=<路径>`（给脚本和快捷指令用，也是这轮验证的主要手段）。
 - 踩坑：全局 `styles.css` 里的 `.row` 是浅色主题的（`color: var(--text)` 近黑），在深色浏览窗里把文件名压成一片黑，得在组件里 `color: inherit` 压回来。另外 `setTitle` 需要 `core:window:allow-set-title`，否则窗口标题一直停在 "Plico"。
+
+**P7b・选择与解压所选（2026-12-12）**
+
+- 主窗口和浏览窗口解压时都遵守新偏好 `extract_into_folder`（默认 true）：目标变成 `<归档所在目录>/<归档名>/`，`archiveStem()` 先去掉 `.001` 再按最长扩展名去尾，`a.tar.gz.001` 也能得到 `a`。设置窗口「解压」分区多一行开关，关掉就回到平铺。
+- 浏览窗口每行多一个复选框，三态：勾满（`on`，自身在 `picked` 里或位于某个已选前缀之下）、半勾（`part`，目录下有子项被选中但自己不在选中集里）、空。勾目录只存一个带尾斜杠的前缀，勾子项存完整路径，两者混用由 `pickState()` 归并。
+- 「整选目录后取消某个子项」要先把目录摊平：`expandExcept(dir, skip)` 用 `archive_list`（`query=dir`，每页 1000 条）把该目录下的路径全拉出来，替换掉前缀、再排除被点掉的那一个，父目录随之变半勾。
+- 底栏在 `picked.length > 0` 时显示「已选 N 项 / 解压所选…」，走 `extract_archive(path, dest, conflict, only, password)`，`job://progress|done|error` 只认本窗口 `jobId`；完成后清空选择并显示「已解压 N 个文件到 <归档名>/」，平铺时只说「已解压 N 个文件」。
+- 空格键切换当前行勾选，换包时清空选择与状态。
+- 踩坑一：`pickState` 把"位于已选前缀之下"也算 `on`，于是 `toggleEntry` 先判 `on` 就只会把子项"移除"，父前缀还在 → 界面毫无变化。改成先判 `pickedSet` 精确命中，再判是否落在某个父前缀里（走 `expandExcept`）。
+- 踩坑二：完成文案最初拼的是 `basename(archive)`，于是「已解压 4 个文件到 demo.zip」——目标其实是文件夹，改成 `archiveStem() + "/"`。
+- 踩坑三：平铺模式一度显示「已解压 1 个文件到 tmp」（父目录名），没有信息量；改成不带目标的 `browse.extractedFlat`。顺手删掉三个加了没用上的 i18n 键（`browse.selectAll` / `browse.clearSelection` / `browse.everything`）。
+- 验证：`npm run build` 通过、`.app` 重打包；`/tmp/demo.zip` 上「勾 stores 整选 → 取消 prefs.ts」得「已选 2 项」，产物只有 `src/stores/{tasks,update}.ts`；再叠勾 `src/App.vue` 解压得「已解压 4 个文件到 demo/」，`/tmp/demo/demo/src/App.vue` 与 stores 两个文件齐全；关掉 `extractIntoFolder` 后勾 `d` 目录解压，产物在 `/tmp/d/b.txt`（就地平铺）。

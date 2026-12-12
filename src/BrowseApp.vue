@@ -9,10 +9,13 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { listArchive, openEntryExternally, readArchiveInfo } from "./api";
+import { extractArchive, listArchive, openEntryExternally, readArchiveInfo } from "./api";
 import type { ArchiveInfo, Entry, SortField } from "./types";
 import { basename, humanSize, ratio } from "./types";
 import { t } from "./i18n";
+import { usePrefsStore } from "./stores/prefs";
+
+const prefs = usePrefsStore();
 
 const ROW = 28;
 const CHUNK = 500;
@@ -36,6 +39,13 @@ const scroller = ref<HTMLElement | null>(null);
 const viewportH = ref(420);
 const scrollTop = ref(0);
 const selected = ref(-1);
+
+/** 选中项：文件是完整路径，目录带尾斜杠（后端按前缀带走整棵子树） */
+const picked = ref<string[]>([]);
+const pickedSet = computed(() => new Set(picked.value));
+const extracting = ref(false);
+const jobId = ref("");
+const status = ref("");
 
 const chunks = ref(new Map<number, Entry[]>());
 const pending = new Set<number>();
@@ -169,6 +179,31 @@ async function reload(fresh: boolean) {
   }
 }
 
+function archiveStem(): string {
+  const name = basename(path.value).replace(/\.001$/i, "");
+  return name.replace(/\.(tar\.(gz|bz2|xz|zst)|zip|7z|rar|tar|gz|tgz|bz2|xz|zst)$/i, "") || name;
+}
+
+async function extractSelected() {
+  if (!picked.value.length || extracting.value) return;
+  const into = path.value.slice(0, path.value.lastIndexOf("/"));
+  const dest = prefs.extractIntoFolder ? `${into}/${archiveStem()}` : into;
+  extracting.value = true;
+  status.value = t("browse.extracting", { n: picked.value.length });
+  try {
+    jobId.value = await extractArchive(
+      path.value,
+      dest,
+      prefs.conflict,
+      picked.value,
+      password.value || undefined,
+    );
+  } catch (err) {
+    extracting.value = false;
+    status.value = message(err);
+  }
+}
+
 async function open(target: string) {
   if (!target) return;
   password.value = "";
@@ -176,6 +211,8 @@ async function open(target: string) {
   query.value = "";
   sort.value = null;
   desc.value = false;
+  picked.value = [];
+  status.value = "";
   path.value = target;
   void win.setTitle(`Plico — ${basename(target)}`);
   await reload(true);
@@ -185,6 +222,71 @@ function unlock() {
   if (!password.value) return;
   void reload(true);
 }
+
+/** 某行复选框的状态：勾满 / 半勾（目录下只选了一部分）/ 空 */
+function pickState(entry: Entry | null): "on" | "part" | "off" {
+  if (!entry) return "off";
+  if (pickedSet.value.has(entry.path)) return "on";
+  const covered = picked.value.some((path) => entry.path.startsWith(path));
+  if (covered) return "on";
+  if (entry.isDir && picked.value.some((path) => path.startsWith(entry.path))) return "part";
+  return "off";
+}
+
+/** 拉某个目录下的全部条目路径：把"整选目录"展开成具体文件要用 */
+async function listUnder(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  const limit = 1000;
+  for (let offset = 0; ; offset += limit) {
+    const page = await listArchive(
+      path.value,
+      offset,
+      limit,
+      dir,
+      null,
+      false,
+      [],
+      password.value || null,
+    );
+    if (page.entries.length === 0) break;
+    for (const entry of page.entries) {
+      if (entry.path !== dir && entry.path.startsWith(dir)) out.push(entry.path);
+    }
+    if (offset + limit >= page.total) break;
+  }
+  return out;
+}
+
+/** 取消父目录的时候要先把它的子项摊平，否则没法"少要一个" */
+async function expandExcept(dir: string, skip: string) {
+  const kids = await listUnder(dir);
+  picked.value = [
+    ...picked.value.filter((item) => item !== dir && !item.startsWith(dir)),
+    ...kids.filter((item) => item !== skip && item !== dir),
+  ];
+}
+
+async function toggleEntry(entry: Entry) {
+  const target = entry.path;
+  if (pickedSet.value.has(target)) {
+    picked.value = picked.value.filter((item) => item !== target && !item.startsWith(target));
+    return;
+  }
+  // 落在已整选的目录里：把目录摊平成具体项，再摘掉这一个
+  const parent = picked.value.find((item) => item !== target && target.startsWith(item));
+  if (parent) {
+    await expandExcept(parent, target);
+    return;
+  }
+  if (entry.isDir) {
+    // 整选目录：把已经单独点过的子项收进来，只留一个前缀
+    picked.value = [...picked.value.filter((item) => !item.startsWith(target)), target];
+    return;
+  }
+  picked.value = [...picked.value, target];
+}
+
+const destName = computed(() => (prefs.extractIntoFolder ? `${archiveStem()}/` : ""));
 
 function toggleDir(entry: Entry) {
   if (!entry.isDir) return;
@@ -268,6 +370,14 @@ async function onKeydown(event: KeyboardEvent) {
     move(event.key === "Home" ? -total.value : total.value);
     return;
   }
+  if (event.key === " ") {
+    const entry = chunks.value.get(Math.floor(selected.value / CHUNK))?.[selected.value % CHUNK];
+    if (entry) {
+      event.preventDefault();
+      void toggleEntry(entry);
+    }
+    return;
+  }
   if (event.key === "Return") {
     const entry = chunks.value.get(Math.floor(selected.value / CHUNK))?.[selected.value % CHUNK];
     if (entry) await onRowDouble({ index: selected.value, entry });
@@ -291,6 +401,7 @@ watch([sort, desc], () => {
 let offs: Array<() => void> = [];
 
 onMounted(async () => {
+  void prefs.load();
   window.addEventListener("keydown", onKeydown);
   const measure = () => {
     const el = scroller.value;
@@ -301,6 +412,35 @@ onMounted(async () => {
   window.addEventListener("resize", measure);
 
   offs.push(await listen<string>("browse://open", (event) => void open(event.payload)));
+  offs.push(
+    await listen<{ jobId: string; filesDone: number; filesTotal: number; bytesDone: number; bytesTotal: number }>(
+      "job://progress",
+      (event) => {
+        if (event.payload.jobId !== jobId.value) return;
+        const total = event.payload.filesTotal;
+        status.value = total
+          ? `${event.payload.filesDone}/${total}`
+          : t("browse.extracting", { n: picked.value.length });
+      },
+    ),
+  );
+  offs.push(
+    await listen<{ jobId: string; files: number }>("job://done", (event) => {
+      if (event.payload.jobId !== jobId.value) return;
+      extracting.value = false;
+      status.value = destName.value
+        ? t("browse.extracted", { n: event.payload.files, dest: destName.value })
+        : t("browse.extractedFlat", { n: event.payload.files });
+      picked.value = [];
+    }),
+  );
+  offs.push(
+    await listen<{ jobId: string; message: string }>("job://error", (event) => {
+      if (event.payload.jobId !== jobId.value) return;
+      extracting.value = false;
+      status.value = event.payload.message;
+    }),
+  );
 
   const pendingPath = await invoke<string | null>("take_pending_open").catch(() => null);
   if (pendingPath) await open(pendingPath);
@@ -341,6 +481,7 @@ const header = computed(() => {
     </header>
 
     <div class="cols">
+      <span class="pick-pad" />
       <button class="col name" @click="chooseSort('name')">
         {{ t("app.column.name") }}
         <span v-if="sort === 'name'" class="tick">{{ desc ? "▼" : "▲" }}</span>
@@ -367,7 +508,25 @@ const header = computed(() => {
           @click="onRowClick(row.index)"
           @dblclick="onRowDouble(row)"
         >
-          <div class="cell name" :style="{ paddingLeft: `${8 + (row.entry ? depthOf(row.entry) * 16 : 0)}px` }">
+          <button
+            class="pick"
+            :class="pickState(row.entry)"
+            :disabled="!row.entry"
+            @click.stop="row.entry && toggleEntry(row.entry)"
+          >
+            <svg v-if="pickState(row.entry) === 'on'" viewBox="0 0 12 12" aria-hidden="true">
+              <path
+                d="M2.75 6.2 5 8.45 9.25 3.9"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span v-else-if="pickState(row.entry) === 'part'" class="dash" />
+          </button>
+          <div class="cell name" :style="{ paddingLeft: `${(row.entry ? depthOf(row.entry) * 16 : 0)}px` }">
             <svg
               v-if="row.entry?.isDir"
               class="chev"
@@ -422,8 +581,14 @@ const header = computed(() => {
     </div>
 
     <footer class="foot">
-      <span>{{ t("browse.hint") }}</span>
-      <span v-if="total">{{ t("browse.count", { n: total }) }}</span>
+      <span class="foot-hint">{{ status || t("browse.hint") }}</span>
+      <div class="foot-right">
+        <span v-if="picked.length" class="picked">{{ t("browse.selected", { n: picked.length }) }}</span>
+        <button v-if="picked.length" class="extract" :disabled="extracting" @click="extractSelected">
+          {{ t("browse.extractSelected") }}
+        </button>
+        <span v-else-if="total" class="count">{{ t("browse.count", { n: total }) }}</span>
+      </div>
     </footer>
   </div>
 </template>
@@ -488,6 +653,67 @@ const header = computed(() => {
 
 .filter::placeholder {
   color: rgba(255, 255, 255, 0.35);
+}
+
+.pick-pad {
+  width: 22px;
+  flex: 0 0 22px;
+}
+
+.pick {
+  width: 22px;
+  flex: 0 0 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  cursor: default;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pick svg {
+  width: 14px;
+  height: 14px;
+}
+
+.pick::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  border: 1.2px solid rgba(255, 255, 255, 0.32);
+  border-radius: 3.5px;
+  background: rgba(255, 255, 255, 0.04);
+  transition: background 0.1s ease, border-color 0.1s ease;
+}
+
+.pick:hover::before {
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
+.pick.on,
+.pick.part {
+  position: relative;
+}
+
+.pick.on::before,
+.pick.part::before {
+  border-color: #0a84ff;
+  background: #0a84ff;
+}
+
+.pick svg,
+.pick .dash {
+  position: absolute;
+}
+
+.pick .dash {
+  width: 7px;
+  height: 1.8px;
+  border-radius: 1px;
+  background: #fff;
 }
 
 .cols {
@@ -686,11 +912,43 @@ const header = computed(() => {
   justify-content: space-between;
   gap: 12px;
   flex: 0 0 auto;
-  height: 24px;
+  height: 28px;
   padding: 0 14px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
   color: rgba(255, 255, 255, 0.36);
   font-size: 11px;
+}
+
+.foot-hint {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.foot-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+
+.picked {
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.extract {
+  height: 20px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: #0a84ff;
+  color: #fff;
+  font-size: 11px;
+  cursor: default;
+}
+
+.extract:disabled {
+  background: rgba(10, 132, 255, 0.45);
 }
 
 ::-webkit-scrollbar {
