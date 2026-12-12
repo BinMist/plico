@@ -2,6 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+		<!-- 让 AppKit 自带的几条（关闭全部窗口 / 退出并保留窗口）跟着中文走 -->
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hans</string>
+		<string>en</string>
+	</array>
+	<key>NSQuitAlwaysKeepsWindows</key>
+	<false/>
 	<!-- Finder 右击 → 服务。方法实现在 src-tauri/src/services.rs（objc runtime 挂到 NSApplication）。 -->
 	<key>NSServices</key>
 	<array>

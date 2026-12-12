@@ -46,6 +46,18 @@ cargo run -p plico-cli -- l tests/fixtures/sample.zip
 
 归档类型在 `src-tauri/Info.plist` 的 `CFBundleDocumentTypes` 里声明（zip / 7z / tar 家族 / gz·bz2·xz·zst / rar），`LSHandlerRank` 是 `Alternate`：只在「打开方式」里作为可选项出现，不去抢系统默认。改完这个文件必须重新打包并 `lsregister -f` 一次，访达的菜单才会认。
 
+## 菜单
+
+顶部菜单整份自建（`build_menu`，在 `src-tauri/src/lib.rs`），中文，条目只留 Plico 真有的东西，对齐 Keka 的分组：
+
+- **Plico**：关于 Plico / 检查更新… / 设置…（⌘,）/ 服务 / 隐藏 Plico / 隐藏其它 / 全部显示 / 退出 Plico。
+- **文件**：打开归档…（⌘O）/ 选择文件以压缩…（⇧⌘O）/ 关闭窗口（⌘W）。
+- **编辑**：撤销 / 重做 / 剪切 / 拷贝 / 粘贴 / 全选，全走系统预置项，输入框里也正常。
+- **窗口**：最小化 / 缩放 / 前置窗口。
+- **帮助**：Plico 帮助（开 Gitee 仓库页）。
+
+选文件、弹更新卡片这类要前端参与的动作，走 `menu://*` 事件到主窗口；设置、关于、帮助能直连后端就在 Rust 里做完。AppKit 自己塞的两条（全部关闭、退出并保留窗口）靠 `CFBundleDevelopmentRegion=zh_CN` + `CFBundleLocalizations` 跟着变中文，条目本身删不掉。
+
 ## 设置
 
 独立窗口（Keka 也是独立 Preferences），改一项存一项，没有保存按钮。存在 `~/Library/Application Support/app.plico.desktop/prefs.json`。

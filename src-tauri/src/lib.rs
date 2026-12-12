@@ -912,6 +912,139 @@ fn open_external_url(url: String) -> Result<(), String> {
         .map_err(|error| format!("打开链接失败：{error}"))
 }
 
+/// 顶部菜单：中文，条目对齐 Keka（设置… / 检查更新 / 打开归档 / 标准编辑与窗口项）。
+///
+/// Tauri 的默认菜单是英文的 File/Edit/View/Window/Help，跟 Keka 的中文菜单对不上，
+/// 所以整份自建：条目只留 Plico 真有的功能，别为了对齐塞一堆空菜单。
+#[cfg(target_os = "macos")]
+fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{
+        AboutMetadataBuilder, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder,
+    };
+
+    let info = app.package_info();
+    let about = PredefinedMenuItem::about(
+        app,
+        Some("关于 Plico"),
+        Some(
+            AboutMetadataBuilder::new()
+                .name(Some("Plico"))
+                .version(Some(info.version.to_string()))
+                .copyright(Some("© 2026 binsail"))
+                .website(Some("https://gitee.com/binsail/plico"))
+                .website_label(Some("gitee.com/binsail/plico"))
+                .build(),
+        ),
+    )?;
+    let check_update = MenuItemBuilder::with_id("check-update", "检查更新…").build(app)?;
+    let preferences = MenuItemBuilder::with_id("open-settings", "设置…")
+        .accelerator("CmdOrCtrl+,")
+        .build(app)?;
+    let services = PredefinedMenuItem::services(app, Some("服务"))?;
+    let hide = PredefinedMenuItem::hide(app, Some("隐藏 Plico"))?;
+    let hide_others = PredefinedMenuItem::hide_others(app, Some("隐藏其它"))?;
+    let show_all = PredefinedMenuItem::show_all(app, Some("全部显示"))?;
+    let quit = PredefinedMenuItem::quit(app, Some("退出 Plico"))?;
+
+    let app_menu = SubmenuBuilder::new(app, "Plico")
+        .item(&about)
+        .item(&check_update)
+        .separator()
+        .item(&preferences)
+        .separator()
+        .item(&services)
+        .separator()
+        .item(&hide)
+        .item(&hide_others)
+        .item(&show_all)
+        .separator()
+        .item(&quit)
+        .build()?;
+
+    let open_archive = MenuItemBuilder::with_id("open-archive", "打开归档…")
+        .accelerator("CmdOrCtrl+O")
+        .build(app)?;
+    let pick_files = MenuItemBuilder::with_id("pick-files", "选择文件以压缩…")
+        .accelerator("CmdOrCtrl+Shift+O")
+        .build(app)?;
+    let close = PredefinedMenuItem::close_window(app, Some("关闭窗口"))?;
+    let file_menu = SubmenuBuilder::new(app, "文件")
+        .item(&open_archive)
+        .item(&pick_files)
+        .separator()
+        .item(&close)
+        .build()?;
+
+    let undo = PredefinedMenuItem::undo(app, Some("撤销"))?;
+    let redo = PredefinedMenuItem::redo(app, Some("重做"))?;
+    let cut = PredefinedMenuItem::cut(app, Some("剪切"))?;
+    let copy = PredefinedMenuItem::copy(app, Some("拷贝"))?;
+    let paste = PredefinedMenuItem::paste(app, Some("粘贴"))?;
+    let select_all = PredefinedMenuItem::select_all(app, Some("全选"))?;
+    let edit_menu = SubmenuBuilder::new(app, "编辑")
+        .item(&undo)
+        .item(&redo)
+        .separator()
+        .item(&cut)
+        .item(&copy)
+        .item(&paste)
+        .separator()
+        .item(&select_all)
+        .build()?;
+
+    let minimize = PredefinedMenuItem::minimize(app, Some("最小化"))?;
+    let maximize = PredefinedMenuItem::maximize(app, Some("缩放"))?;
+    let bring_front = MenuItemBuilder::with_id("bring-front", "前置窗口").build(app)?;
+    let window_menu = SubmenuBuilder::new(app, "窗口")
+        .item(&minimize)
+        .item(&maximize)
+        .separator()
+        .item(&bring_front)
+        .build()?;
+
+    let help_item = MenuItemBuilder::with_id("open-help", "Plico 帮助").build(app)?;
+    let help_menu = SubmenuBuilder::new(app, "帮助").item(&help_item).build()?;
+
+    MenuBuilder::new(app)
+        .item(&app_menu)
+        .item(&file_menu)
+        .item(&edit_menu)
+        .item(&window_menu)
+        .item(&help_menu)
+        .build()
+}
+
+/// 菜单点击：能直连后端的直连，需要前端的（选文件、弹更新卡）走事件。
+#[cfg(target_os = "macos")]
+fn on_menu_click(app: &tauri::AppHandle, id: &str) {
+    match id {
+        "check-update" => {
+            let _ = app.emit_to("main", "menu://check-update", ());
+        }
+        "open-settings" => {
+            let _ = open_settings(app.clone());
+        }
+        "open-archive" => {
+            let _ = app.emit_to("main", "menu://open-archive", ());
+        }
+        "pick-files" => {
+            let _ = app.emit_to("main", "menu://pick-files", ());
+        }
+        "bring-front" => {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
+        "open-help" => {
+            let _ = std::process::Command::new("open")
+                .arg("https://gitee.com/binsail/plico#readme")
+                .spawn();
+        }
+        _ => {}
+    }
+}
+
 /// 检查更新：网络请求放到阻塞线程里，别卡住 UI。
 #[tauri::command]
 async fn check_update(app: tauri::AppHandle) -> Result<update::UpdateInfo, String> {
@@ -931,6 +1064,9 @@ pub fn run() {
         .manage(Jobs::default())
         .manage(ArchiveCache::default())
         .setup(|app| {
+            // 顶部菜单整份自建，中文条目（默认那份是英文的 File/Edit/View）
+            #[cfg(target_os = "macos")]
+            app.set_menu(build_menu(app.handle())?)?;
             // Finder「服务」菜单的两个入口：解压到此处 / 压缩为 zip
             #[cfg(target_os = "macos")]
             services::install(app.handle());
@@ -975,6 +1111,12 @@ pub fn run() {
             check_update,
             open_external_url
         ])
+        .on_menu_event(|app, event| {
+            #[cfg(target_os = "macos")]
+            on_menu_click(app, event.id().as_ref());
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        })
         .build(tauri::generate_context!())
         .expect("启动 Plico 失败");
 

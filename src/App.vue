@@ -12,7 +12,7 @@ import { invoke } from "@tauri-apps/api/core";
 import KekaWindow from "./components/KekaWindow.vue";
 import PasswordDialog from "./components/PasswordDialog.vue";
 import UpdateDialog from "./components/UpdateDialog.vue";
-import { pickArchive } from "./api";
+import { pickArchive, pickFiles } from "./api";
 import { usePrefsStore } from "./stores/prefs";
 import { isArchivePath, useTasksStore } from "./stores/tasks";
 import { useUpdateStore } from "./stores/update";
@@ -54,6 +54,7 @@ let unlistenDrag: (() => void) | null = null;
 let unlistenOpen: (() => void) | null = null;
 let unlistenService: (() => void) | null = null;
 let unlistenFinder: (() => void) | null = null;
+let unlistenMenu: Array<() => void> = [];
 
 function onKeydown(event: KeyboardEvent) {
   const meta = event.metaKey;
@@ -108,6 +109,21 @@ onMounted(async () => {
       flash(event.payload[0]);
     });
 
+    // 顶部菜单的几项要走前端（Rust 侧只管设置、关于、帮助这些能直连的）
+    unlistenMenu = await Promise.all([
+      listen("menu://open-archive", async () => {
+        const path = await pickArchive();
+        if (path) await tasks.extract(path);
+      }),
+      listen("menu://pick-files", async () => {
+        const files = await pickFiles(t("keka.pick.files"));
+        if (files.length) await tasks.compress(files);
+      }),
+      listen("menu://check-update", () => {
+        void updater.check(false);
+      }),
+    ]);
+
     // 事件可能早于监听注册，启动时补取一次待打开路径
     const pending = await invoke<string | null>("take_pending_open");
     if (pending) {
@@ -128,6 +144,8 @@ onUnmounted(() => {
   unlistenOpen?.();
   unlistenService?.();
   unlistenFinder?.();
+  unlistenMenu.forEach((off) => off());
+  unlistenMenu = [];
 });
 </script>
 

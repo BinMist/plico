@@ -503,3 +503,5 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
 **最后一个坑**：设置窗口的「完成」点了没反应——窗口 label 是 `settings`，没写进 `capabilities/default.json` 的 `windows` 列表，于是 `getCurrentWindow().close()` 被权限层静默拒绝。把 `settings` 加进去并显式给 `core:window:allow-close` 后正常关闭。
 
 **补：打开方式里选不到 Plico（2026-12-12）**。现象是访达「打开方式 → 其他…」里 Plico 灰着、`添加` 不可用——因为 `Info.plist` 只有 `NSServices` 和 URL scheme，**没有任何 `CFBundleDocumentTypes`**，LaunchServices 认为它不能开文档。补了五组声明（zip、7z、tar 家族、单文件压缩流、rar），`LSHandlerRank` 统一 `Alternate`（做备选、不抢默认），`App.vue` 的 `RunEvent::Opened` 处理早就有了，所以声明完就能用。验证方式：`NSWorkspace.urlsForApplications(toOpen:)` 里出现 Plico，且 `open -b app.plico.desktop x.zip` 能解出内容。
+
+**补：顶部菜单中文化（2026-12-12）**。Tauri 默认给的是英文 `File/Edit/View/Window/Help`，跟 Keka 的中文菜单对不上。改成在 `setup` 里 `app.set_menu(build_menu(...))` 整份自建：应用菜单（关于/检查更新…/设置…/服务/隐藏/退出）、文件（打开归档…⌘O、选择文件以压缩…⇧⌘O、关闭窗口⌘W）、编辑（系统预置撤销/重做/剪切/拷贝/粘贴/全选）、窗口（最小化/缩放/前置窗口）、帮助。点击经 `on_menu_event` 分发：设置、关于、帮助直连 Rust，选文件和检查更新发 `menu://*` 事件给前端。系统自带的「全部关闭」「退出并保留窗口」原本也是英文，加 `CFBundleDevelopmentRegion=zh_CN` 与 `CFBundleLocalizations=[zh-Hans,en]` 后跟着变中文（这两条由 AppKit 插入，删不掉）。
