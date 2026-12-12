@@ -917,7 +917,16 @@ fn open_external_url(url: String) -> Result<(), String> {
 /// Tauri 的默认菜单是英文的 File/Edit/View/Window/Help，跟 Keka 的中文菜单对不上，
 /// 所以整份自建：条目只留 Plico 真有的功能，别为了对齐塞一堆空菜单。
 #[cfg(target_os = "macos")]
-fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+/// 返回主菜单和窗口、帮助两个子菜单：挂成 NSApp 的 windowsMenu / helpMenu 之后，
+/// macOS 会自己往窗口菜单里补「填充、居中、移动与调整大小、全屏平铺」和窗口列表，
+/// 往帮助菜单里补搜索框——这两块不用我们手写，也写不出系统那份。
+struct BuiltMenu {
+    menu: tauri::menu::Menu<tauri::Wry>,
+    windows: tauri::menu::Submenu<tauri::Wry>,
+    help: tauri::menu::Submenu<tauri::Wry>,
+}
+
+fn build_menu(app: &tauri::AppHandle) -> tauri::Result<BuiltMenu> {
     use tauri::menu::{
         AboutMetadataBuilder, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder,
     };
@@ -961,13 +970,13 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         .item(&quit)
         .build()?;
 
-    let open_archive = MenuItemBuilder::with_id("open-archive", "打开归档…")
+    let open_archive = MenuItemBuilder::with_id("open-archive", "打开…")
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
     let pick_files = MenuItemBuilder::with_id("pick-files", "选择文件以压缩…")
         .accelerator("CmdOrCtrl+Shift+O")
         .build(app)?;
-    let close = PredefinedMenuItem::close_window(app, Some("关闭窗口"))?;
+    let close = PredefinedMenuItem::close_window(app, Some("关闭"))?;
     let file_menu = SubmenuBuilder::new(app, "文件")
         .item(&open_archive)
         .item(&pick_files)
@@ -980,6 +989,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
     let cut = PredefinedMenuItem::cut(app, Some("剪切"))?;
     let copy = PredefinedMenuItem::copy(app, Some("拷贝"))?;
     let paste = PredefinedMenuItem::paste(app, Some("粘贴"))?;
+    let delete = PredefinedMenuItem::delete(app, Some("删除"))?;
     let select_all = PredefinedMenuItem::select_all(app, Some("全选"))?;
     let edit_menu = SubmenuBuilder::new(app, "编辑")
         .item(&undo)
@@ -989,6 +999,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         .item(&copy)
         .item(&paste)
         .separator()
+        .item(&delete)
         .item(&select_all)
         .build()?;
 
@@ -1003,15 +1014,28 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         .build()?;
 
     let help_item = MenuItemBuilder::with_id("open-help", "Plico 帮助").build(app)?;
-    let help_menu = SubmenuBuilder::new(app, "帮助").item(&help_item).build()?;
+    let love = MenuItemBuilder::with_id("open-love", "给 Plico 一些 Love ♥").build(app)?;
+    let thanks = MenuItemBuilder::with_id("open-thanks", "第三方组件").build(app)?;
+    let help_menu = SubmenuBuilder::new(app, "帮助")
+        .item(&help_item)
+        .item(&love)
+        .separator()
+        .item(&thanks)
+        .build()?;
 
-    MenuBuilder::new(app)
+    let menu = MenuBuilder::new(app)
         .item(&app_menu)
         .item(&file_menu)
         .item(&edit_menu)
         .item(&window_menu)
         .item(&help_menu)
-        .build()
+        .build()?;
+
+    Ok(BuiltMenu {
+        menu,
+        windows: window_menu,
+        help: help_menu,
+    })
 }
 
 /// 菜单点击：能直连后端的直连，需要前端的（选文件、弹更新卡）走事件。
@@ -1029,6 +1053,16 @@ fn on_menu_click(app: &tauri::AppHandle, id: &str) {
         }
         "pick-files" => {
             let _ = app.emit_to("main", "menu://pick-files", ());
+        }
+        "open-love" => {
+            let _ = std::process::Command::new("open")
+                .arg("https://gitee.com/binsail/plico")
+                .spawn();
+        }
+        "open-thanks" => {
+            let _ = std::process::Command::new("open")
+                .arg("https://gitee.com/binsail/plico#第三方组件")
+                .spawn();
         }
         "bring-front" => {
             if let Some(window) = app.get_webview_window("main") {
@@ -1066,7 +1100,13 @@ pub fn run() {
         .setup(|app| {
             // 顶部菜单整份自建，中文条目（默认那份是英文的 File/Edit/View）
             #[cfg(target_os = "macos")]
-            app.set_menu(build_menu(app.handle())?)?;
+            {
+                let built = build_menu(app.handle())?;
+                app.set_menu(built.menu)?;
+                // 交给系统当窗口菜单 / 帮助菜单，系统自带的几项（填充、居中、窗口列表、搜索框）才会齐
+                let _ = built.windows.set_as_windows_menu_for_nsapp();
+                let _ = built.help.set_as_help_menu_for_nsapp();
+            }
             // Finder「服务」菜单的两个入口：解压到此处 / 压缩为 zip
             #[cfg(target_os = "macos")]
             services::install(app.handle());
