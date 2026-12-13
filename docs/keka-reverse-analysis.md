@@ -127,7 +127,7 @@ Keka 不在进程内解压，全部 `NSTask` 拉起外部二进制（主二进�
 | `-ms=on` / `-ms=off` | 固实压缩开关 | 不传 |
 | `-snl` / `-snh` / `-snld` | 符号链接三种策略 | 不传，随默认 |
 | `-aou` | 解压冲突时自动改名 | 自己在 Rust 里实现 rename |
-| `-mem=AES256` | ZIP 走 AES-256 加密 | 我们的 zip 写入无加密 |
+| `-mem=AES256` | ZIP 走 AES-256 加密 | ✅ 等价（`zip` crate 的 `with_aes_encryption(Aes256)`），不提供 ZipCrypto |
 | `-myv`、`zlib-level=%i`、`bzip2-level=%i` | ZIP 内部按算法单独设级别 | 未区分 |
 | `-hfs`、`-sft`、`-ep1`、`-ssc` | HFS 属性、Windows 时间戳、路径模式、大小写 | 未用 |
 
@@ -138,7 +138,7 @@ Keka 不在进程内解压，全部 `NSTask` 拉起外部二进制（主二进�
 1. 压缩级别改成 5 档 → `0/1/3/5/7/9`。UI 上"存储/快/正常/慢/极限"跟 Keka 一致，也避免用户在同一档位附近反复试参数。
 2. 7z 加 `-myv=1900`，兼容老 7-Zip 解压端；这是我们最容易踩的兼容坑，Keka 明显是为兼容性专门加的。
 3. 密码迁到 Keychain（`security` / `keyring` crate 都行），`prefs.json` 只留"是否已设密码"。
-4. ZIP 加密：要么接 `zip` crate 的 AES feature，要么和 7z 一样走 `7zz -tzip -mem=AES256`，别自己写加密。
+4. ~~ZIP 加密~~ 已具备（AES-256，与 Keka 等价），无需再动；补一条验证即可：我们的 AES zip 与 `7zz -mem=AES256` 互相能开。
 
 **5. 对不到的**：任务队列的并发/调度、进度解析具体正则、冲突策略的边界、Finder 扩展菜单项、格式自动识别打分逻辑——这些都在闭源层，只能靠行为实验。
 
