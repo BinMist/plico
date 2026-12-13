@@ -16,6 +16,11 @@ sevenz-rust = { version = "0.6.1", features = ["compress", "aes256"] }
 bzip2 = "0.6.1"
 xz2 = "0.1.7"
 zstd = "0.14.5"
+# lz4 帧格式（.lz4）与 brotli（.br）：都是纯 Rust，无 C 依赖
+lz4_flex = "0.11"
+brotli = "7"
+# lzip（.lz）容器：纯 Rust 的 LZMA1 实现，补 xz2 没暴露的 raw 流
+lzma-rust2 = "0.26"
 # zip 存的是"本地墙钟"，换算成 UTC 得问一句系统时区偏移
 libc = "0.2"
 # 老 zip 用 GBK 存条目名，解码需要码表（encoding_rs 带 GB18030 解码器）

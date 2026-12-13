@@ -19,7 +19,12 @@ export type CreateFormatValue =
   | "tar.gz"
   | "tar.bz2"
   | "tar.xz"
-  | "tar.zst";
+  | "tar.zst"
+  // 单文件流：只压一个文件，不装目录（要装目录得先 tar）
+  | "lzma"
+  | "lz"
+  | "br"
+  | "lz4";
 
 export const FORMATS: FormatMeta[] = [
   { value: "zip", ext: "zip", secret: true, color: "#3b82f6", short: "ZIP" },
@@ -32,7 +37,16 @@ export const FORMATS: FormatMeta[] = [
   { value: "tar.bz2", ext: "tar.bz2", secret: false, color: "#8e6bbf", short: "BZ2" },
   { value: "tar.xz", ext: "tar.xz", secret: false, color: "#2fa8a0", short: "XZ" },
   { value: "tar.zst", ext: "tar.zst", secret: false, color: "#c9a227", short: "ZST" },
+  { value: "lzma", ext: "lzma", secret: false, color: "#6f8ba8", short: "LZMA" },
+  { value: "lz", ext: "lz", secret: false, color: "#7d9a72", short: "LZ" },
+  { value: "br", ext: "br", secret: false, color: "#b06a4a", short: "BR" },
+  { value: "lz4", ext: "lz4", secret: false, color: "#a06fa8", short: "LZ4" },
 ];
+
+/** 单文件流：只容得下一个文件，面板里据此提示「先打 tar」。 */
+export function isSingleStream(value: CreateFormatValue): boolean {
+  return value === "lzma" || value === "lz" || value === "br" || value === "lz4";
+}
 
 /** 系统里装了 `rar` 才能写的格式；界面上据此隐藏对应选项。 */
 export function needsRarCli(value: CreateFormatValue): boolean {

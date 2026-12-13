@@ -95,6 +95,7 @@ impl Prefs {
             // rar 也收：系统里没装 `rar` 时前端不会摆出这一项，但用户可能
             // 先装着 rar 设成默认、之后又卸了——这是用户的选择，不该悄悄改回 zip
             "zip" | "7z" | "rar" | "tar" | "tar.gz" | "tar.bz2" | "tar.xz" | "tar.zst"
+                | "lzma" | "lz" | "br" | "lz4"
         ) {
             self.default_format = "zip".to_string();
         }

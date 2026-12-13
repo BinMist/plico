@@ -91,7 +91,9 @@ async function removePreset(preset: Preset) {
 // rar 要系统里装了 RARLAB 的 `rar` 才写得出来，没装就不摆这个选项
 const rarReady = ref(false);
 const FORMATS = computed(() =>
-  (["7z", "zip", "rar", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst"] as const).filter(
+  (
+    ["7z", "zip", "rar", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "lzma", "lz", "br", "lz4"] as const
+  ).filter(
     (format) => format !== "rar" || rarReady.value,
   ),
 );

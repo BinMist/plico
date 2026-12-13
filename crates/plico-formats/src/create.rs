@@ -27,6 +27,11 @@ pub enum OutputFormat {
     Bz2,
     Xz,
     Zstd,
+    /// 以下四个同样是单文件流，P19 补齐
+    Lzma,
+    Lzip,
+    Brotli,
+    Lz4,
 }
 
 impl OutputFormat {
@@ -44,6 +49,10 @@ impl OutputFormat {
             OutputFormat::Bz2 => "bz2",
             OutputFormat::Xz => "xz",
             OutputFormat::Zstd => "zst",
+            OutputFormat::Lzma => "lzma",
+            OutputFormat::Lzip => "lz",
+            OutputFormat::Brotli => "br",
+            OutputFormat::Lz4 => "lz4",
         }
     }
 
@@ -51,7 +60,14 @@ impl OutputFormat {
     pub fn is_single_stream(self) -> bool {
         matches!(
             self,
-            OutputFormat::Gz | OutputFormat::Bz2 | OutputFormat::Xz | OutputFormat::Zstd
+            OutputFormat::Gz
+                | OutputFormat::Bz2
+                | OutputFormat::Xz
+                | OutputFormat::Zstd
+                | OutputFormat::Lzma
+                | OutputFormat::Lzip
+                | OutputFormat::Brotli
+                | OutputFormat::Lz4
         )
     }
 
@@ -81,6 +97,10 @@ impl OutputFormat {
             OutputFormat::Bz2 => &["bz2"],
             OutputFormat::Xz => &["xz"],
             OutputFormat::Zstd => &["zst"],
+            OutputFormat::Lzma => &["lzma"],
+            OutputFormat::Lzip => &["lz"],
+            OutputFormat::Brotli => &["br"],
+            OutputFormat::Lz4 => &["lz4"],
         }
     }
 
@@ -112,6 +132,14 @@ impl OutputFormat {
             OutputFormat::Xz
         } else if name.ends_with(".zst") || name.ends_with(".tzst") {
             OutputFormat::Zstd
+        } else if name.ends_with(".lzma") {
+            OutputFormat::Lzma
+        } else if name.ends_with(".lz") {
+            OutputFormat::Lzip
+        } else if name.ends_with(".br") {
+            OutputFormat::Brotli
+        } else if name.ends_with(".lz4") {
+            OutputFormat::Lz4
         } else {
             OutputFormat::Zip
         }
@@ -419,6 +447,42 @@ fn write_stream(
             copy_into(&mut reader, &mut sink, &archive, total, &name, on_progress, should_cancel)?;
             let _ = sink.finish()?;
         }
+        OutputFormat::Lzma => {
+            // .lzma（alone）自带 13 字节头与结束标记，liblzma 的 alone 编码器全包了；
+            // 字典按等级给一个够用的档位，别让 9 级吃 64MB 内存
+            let dict = match level {
+                0..=3 => 1 << 20,
+                4..=6 => 1 << 23,
+                _ => 1 << 25,
+            };
+            let mut opts = xz2::stream::LzmaOptions::new_preset(level)
+                .map_err(|e| PlicoError::Other(e.to_string()))?;
+            opts.dict_size(dict);
+            let stream = xz2::stream::Stream::new_lzma_encoder(&opts)
+                .map_err(|e| PlicoError::Other(e.to_string()))?;
+            let mut sink = xz2::write::XzEncoder::new_stream(File::create(&archive)?, stream);
+            copy_into(&mut reader, &mut sink, &archive, total, &name, on_progress, should_cancel)?;
+            let _ = sink.finish()?;
+        }
+        OutputFormat::Lzip => {
+            let options = lzma_rust2::LzipOptions::default();
+            let mut sink = lzma_rust2::LzipWriter::new(File::create(&archive)?, options);
+            copy_into(&mut reader, &mut sink, &archive, total, &name, on_progress, should_cancel)?;
+            sink.finish()?;
+        }
+        OutputFormat::Brotli => {
+            // brotli 的等级是 0–11，不是 0–9；窗口 22 位（4MB）兼顾比例与内存
+            let quality = (level as u32 * 11 / 9).min(11);
+            let mut sink = brotli::CompressorWriter::new(File::create(&archive)?, 64 * 1024, quality, 22);
+            copy_into(&mut reader, &mut sink, &archive, total, &name, on_progress, should_cancel)?;
+            // flush() 会发 Finish 操作；不调也能靠 Drop 收尾，但错误就吞掉了
+            sink.flush().map_err(PlicoError::Io)?;
+        }
+        OutputFormat::Lz4 => {
+            let mut sink = lz4_flex::frame::FrameEncoder::new(File::create(&archive)?);
+            copy_into(&mut reader, &mut sink, &archive, total, &name, on_progress, should_cancel)?;
+            sink.finish().map_err(|e| PlicoError::Other(e.to_string()))?;
+        }
         other => {
             return Err(PlicoError::Other(format!(
                 "{} 不是单文件流",
@@ -591,6 +655,10 @@ fn create_one(
         | OutputFormat::Bz2
         | OutputFormat::Xz
         | OutputFormat::Zstd
+        | OutputFormat::Lzma
+        | OutputFormat::Lzip
+        | OutputFormat::Brotli
+        | OutputFormat::Lz4
         | OutputFormat::Rar => Err(PlicoError::Other(
             "单文件流与 RAR 应由各自的 writer 处理".to_string(),
         )),

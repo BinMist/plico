@@ -374,6 +374,10 @@ fn run(cli: Cli) -> plico_core::Result<ExitCode> {
                 Some("bz2") => OutputFormat::Bz2,
                 Some("xz") => OutputFormat::Xz,
                 Some("zst") => OutputFormat::Zstd,
+                Some("lzma") => OutputFormat::Lzma,
+                Some("lz") | Some("lzip") => OutputFormat::Lzip,
+                Some("br") | Some("brotli") => OutputFormat::Brotli,
+                Some("lz4") => OutputFormat::Lz4,
                 Some(other) => {
                     return Err(plico_core::PlicoError::Unsupported(other.to_string()))
                 }

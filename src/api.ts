@@ -19,7 +19,10 @@ export async function pickArchive(): Promise<string | null> {
     filters: [
       {
         name: "归档",
-        extensions: ["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst"],
+        extensions: [
+      "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst",
+      "lzma", "lz", "br", "lz4", "iso", "cdr", "udf",
+    ],
       },
     ],
   });
@@ -200,7 +203,11 @@ export type CreateFormat =
   | "tar.gz"
   | "tar.bz2"
   | "tar.xz"
-  | "tar.zst";
+  | "tar.zst"
+  | "lzma"
+  | "lz"
+  | "br"
+  | "lz4";
 
 export interface CreateOptions {
   password?: string;

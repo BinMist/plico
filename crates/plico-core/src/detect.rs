@@ -13,6 +13,16 @@ pub enum Format {
     Bzip2,
     Xz,
     Zstd,
+    /// LZMA-alone（`.lzma`），没有魔数，只能按扩展名认
+    Lzma,
+    /// lzip（`.lz`）：LZMA1 套一层自己的容器
+    Lzip,
+    /// Brotli（`.br`）：没有魔数，按扩展名认
+    Brotli,
+    /// LZ4 帧格式（`.lz4`）
+    Lz4,
+    /// ISO 9660 光盘映像，只读，解压交给 7zz
+    Iso,
     TarGz,
     TarBz2,
     TarXz,
@@ -31,6 +41,11 @@ impl Format {
             Format::Bzip2 => "bz2",
             Format::Xz => "xz",
             Format::Zstd => "zst",
+            Format::Lzma => "lzma",
+            Format::Lzip => "lz",
+            Format::Brotli => "br",
+            Format::Lz4 => "lz4",
+            Format::Iso => "iso",
             Format::TarGz => "tar.gz",
             Format::TarBz2 => "tar.bz2",
             Format::TarXz => "tar.xz",
@@ -62,7 +77,38 @@ pub fn detect(path: &Path) -> Format {
         return Format::Unknown;
     };
     let head = &head[..n];
+
+    // ISO 的 `CD001` 在 32 KB 之后，512 字节的头里看不到，单独再探一次
+    if looks_like_iso(path) {
+        return Format::Iso;
+    }
+
     match_detected(detect_bytes(head), path)
+}
+
+/// ISO 9660：第 16 个扇区（32768）起 1 字节类型、接着 `CD001`。
+fn looks_like_iso(path: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if file.seek(SeekFrom::Start(32_769)).is_err() {
+        return false;
+    }
+    let mut magic = [0u8; 5];
+    if file.read_exact(&mut magic).is_err() {
+        return false;
+    }
+    if &magic != b"CD001" {
+        return false;
+    }
+    // 只有 `.iso` 才认：个别数据库文件也会在 32 KB 处撞上这几个字节
+    path.extension()
+        .map(|ext| {
+            let ext = ext.to_string_lossy().to_lowercase();
+            ext == "iso" || ext == "cdr" || ext == "udf"
+        })
+        .unwrap_or(false)
 }
 
 /// 纯字节探测，便于单测与流式场景（不落文件）。
@@ -94,6 +140,12 @@ pub fn detect_bytes(head: &[u8]) -> Format {
     if head.len() >= 4 && head.starts_with(b"\x28\xb5\x2f\xfd") {
         return Format::Zstd;
     }
+    if head.len() >= 4 && head.starts_with(b"LZIP") {
+        return Format::Lzip;
+    }
+    if head.len() >= 4 && head.starts_with(b"\x04\x22\x4d\x18") {
+        return Format::Lz4;
+    }
     if head.len() >= 262 && &head[257..262] == b"ustar" {
         return Format::Tar;
     }
@@ -105,6 +157,17 @@ pub fn detect_bytes(head: &[u8]) -> Format {
 /// bz2 / xz / zst 的复合格式判定留到 P1 接入对应解码器时补齐，
 /// P0 阶段它们一律按单文件压缩流处理。
 fn match_detected(format: Format, path: &Path) -> Format {
+    // lzma / brotli 没有魔数，只能看扩展名；错认的代价只是解压时解码器报错
+    if format == Format::Unknown {
+        if let Some(ext) = path.extension().map(|e| e.to_string_lossy().to_lowercase()) {
+            match ext.as_str() {
+                "lzma" => return Format::Lzma,
+                "br" => return Format::Brotli,
+                _ => {}
+            }
+        }
+        return Format::Unknown;
+    }
     match format {
         Format::Gzip if inner_is_tar(path) => Format::TarGz,
         other => other,

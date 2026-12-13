@@ -803,3 +803,26 @@ RAR 是专有格式，7-Zip 只有解压代码（unRAR 许可也明令不许拿�
 - 没有 `rar` 就没有 RAR 写入，这是许可决定的，不是实现取舍；要随包分发得先换掉 RARLAB 的授权。
 - `rar` 的 `-v` 只按字节算，界面上「5 MB」这类档位会精确传 `-v5242880b`，与 7z 的进位方式略有差别。
 - RAR 分卷不能像 zip / 7z 那样自己切（卷格式有内部交叉引用），所以「分卷」在 RAR 下完全交给 `rar`，7z 那条的 `split_archive` 后处理对它不生效。
+
+## P19 格式面补齐：ISO 只读、lzma / lzip / brotli / lz4（2026-12-14）
+
+按 `docs/plan-2026-12-14.md` 的 P19 落地。四条单流格式都能读写，ISO 只读。
+
+- **探测**（`plico-core/src/detect.rs`）：`Format` 加 `Lzma / Lzip / Brotli / Lz4 / Iso` 五个变体。lzip 认 `LZIP` 魔数，lz4 认 `\x04\x22\x4d\x18`（帧魔数）；ISO 在 512 字节头之外单独 seek 到 32769 读 5 字节比 `CD001`，并要求扩展名是 `iso / cdr / udf`（个别数据库文件也会在 32KB 处撞上这几个字节）。**`.lzma` 与 `.br` 本身没有魔数**，只能按扩展名兜底——错认的代价只是解码器报错，不会误伤别的格式。
+- **读取**（`stream_reader.rs`）：`Codec` 扩到 8 个值。`.lzma` 走 `xz2` 的 alone 解码器（13 字节头它自己吃），lzip 走 `lzma-rust2` 的 `LzipReader`（纯 Rust，能处理多成员），brotli 走 `brotli::Decompressor`，lz4 走 `lz4_flex::frame::FrameDecoder`。
+- **写入**（`create.rs`）：`OutputFormat` 加四个变体，`write_stream` 补四个 arm。`.lzma` 用 liblzma 的 alone 编码器（字典按等级 1M/8M/32M 分档，避免 9 级白吃 64MB 内存）；lzip 用 `LzipWriter`（`LzipOptions::default()` 已按规范锁死 lc=3 lp=0 pb=2）；brotli 把 0–9 映射到 0–11 的质量档、窗口 22 位；lz4 直接 `FrameEncoder`。三者都显式 `finish()`/`flush()`，不靠 Drop 收尾（否则错误被吞、zstd 那类帧尾还会缺）。
+- **ISO**（`iso_reader.rs`，新增）：不自写 ISO9660/UDF 解析，转交随包的 `7zz`。列目录用 `l -slt`，条目预览用 `e -so`，整包解压走 `stage_dir/stage_extract/merge_stage` 那套暂存目录（与 RAR 同款）。顺带把 `7zz` 的调用与 `l -slt` 解析抽成 `cli_list.rs`，RAR 与 ISO 共用，`rar_reader.rs` 里那份重复实现删掉。
+- **复合格式**：`tar.lz / tar.lz4 / tar.br / tar.lzma` 不做两层识别——先当单流解出 `.tar`，用户再解一层。这类组合在野外极罕见，为它加一层「解出来再看是不是 tar」的探测不划算（代码与文档里都写了）。
+- **入口**：CLI `--format` 收 `lzma / lz / lzip / br / brotli / lz4`；Tauri 的 `create_archive` 同样收；前端 `formats.ts` 的 `FORMATS`、`api.ts` 的 `CreateFormat`、`stores/tasks.ts` 的 `EXT_OF`、主窗下拉与设置面板的默认格式一并补齐；打开对话框的扩展名加 `lzma / lz / br / lz4 / iso / cdr / udf`；`prefs.rs` 与 `presets.rs` 的格式白名单收这四个（否则选完会被 sanitize 悄悄改回 zip）。
+
+测试（`crates/plico-formats/tests/p19.rs`，10 例）：
+
+- 四种单流自往返：写出去 → `open` 读条目 → `read_entry` 比对 → `extract` 落盘比对。
+- **双向互操作**：我们的 `.lzma` 用 `xz -dc --format=lzma` 解出来一致；`.br` 用 `brotli -dc`、`.lz4` 用 `lz4 -dc` 同理；反方向，`xz --format=lzip` 与 `lz4` 造的包我们也能读。工具不在的机器自动跳过。
+- 单流格式喂目录要给出「文件夹装不下」的明确提示，且不留半成品文件。
+- ISO：`hdiutil makehybrid` 造样本（7-Zip 只能读 ISO，造不出来）→ 探测为 `iso` → 列条目 → 读单文件 → 整镜像解压落盘。
+
+已知取舍：
+
+- 本机没有 `lzip` 命令行，lzip 的互操作靠 `xz --format=lzip` 双向验证（已通过）。
+- ISO 只读：写侧不提供「打包成 ISO」，需要时用 `7zz a -tiso`（7-Zip 本身也不支持写 ISO，实测报 `E_NOTIMPL`）。

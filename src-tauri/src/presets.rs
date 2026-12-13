@@ -31,6 +31,7 @@ impl Preset {
         if !matches!(
             self.format.as_str(),
             "zip" | "7z" | "rar" | "tar" | "tar.gz" | "tar.bz2" | "tar.xz" | "tar.zst"
+                | "lzma" | "lz" | "br" | "lz4"
         ) {
             self.format = "zip".to_string();
         }

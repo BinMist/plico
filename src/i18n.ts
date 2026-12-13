@@ -35,7 +35,7 @@ const zh = {
   "app.collapse.hintExpanded": "展开所有目录",
   "app.empty.drop": "把压缩包拖进来",
   "app.empty.dropHint":
-    "或按 ⌘O 选择文件，支持 zip / 7z / rar / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / gz / bz2 / xz / zst",
+    "或按 ⌘O 选择文件，支持 zip / 7z / rar / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / gz / bz2 / xz / zst / lzma / lz / br / lz4 / iso",
   "app.empty.noMatch": "没有匹配的条目",
   "app.empty.noMatchHint": "换个关键词试试，或清空右上角的筛选框",
   "app.history.empty": "还没有记录",
@@ -323,7 +323,7 @@ const en: Record<Key, string> = {
   "app.collapse.hintExpanded": "Expand all folders",
   "app.empty.drop": "Drop an archive here",
   "app.empty.dropHint":
-    "or press ⌘O to choose a file · zip / 7z / rar / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / gz / bz2 / xz / zst",
+    "or press ⌘O to choose a file · zip / 7z / rar / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / gz / bz2 / xz / zst / lzma / lz / br / lz4 / iso",
   "app.empty.noMatch": "No matching entries",
   "app.empty.noMatchHint": "Try another keyword, or clear the filter field",
   "app.history.empty": "Nothing here yet",

@@ -1,6 +1,8 @@
 //! 各格式的具体实现。一个格式一个文件，加新格式时按同样结构扩展。
 
+mod cli_list;
 mod create;
+mod iso_reader;
 pub mod rar_cli;
 mod rar_reader;
 mod sevenzip_cli;
@@ -11,6 +13,7 @@ mod tar_reader;
 mod zip_reader;
 mod zip_time;
 
+pub use iso_reader::IsoReader;
 pub use create::{create, resolve_output_path, CreateOptions, CreateReport, OutputFormat, SymlinkPolicy};
 pub use rar_reader::RarReader;
 pub use sevenzip_cli::find_7zz;
@@ -282,6 +285,10 @@ pub fn detect_format(path: &Path) -> Format {
         Format::Bzip2 => Codec::Bzip2,
         Format::Xz => Codec::Xz,
         Format::Zstd => Codec::Zstd,
+        Format::Lzma => Codec::Lzma,
+        Format::Lzip => Codec::Lzip,
+        Format::Brotli => Codec::Brotli,
+        Format::Lz4 => Codec::Lz4,
         other => return other,
     };
     if stream_reader::inner_is_tar(path, codec) {
@@ -290,6 +297,9 @@ pub fn detect_format(path: &Path) -> Format {
             Codec::Bzip2 => Format::TarBz2,
             Codec::Xz => Format::TarXz,
             Codec::Zstd => Format::TarZstd,
+            // tar.lz / tar.lz4 / tar.br / tar.lzma 极罕见，不做复合识别：
+            // 先当单流解（结果是 .tar），用户再解一层就行
+            Codec::Lzma | Codec::Lzip | Codec::Brotli | Codec::Lz4 => codec.format(),
         }
     } else {
         codec.format()
@@ -322,6 +332,11 @@ pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Box<dyn
         Format::Bzip2 => Ok(Box::new(StreamReader::open(path, Codec::Bzip2)?)),
         Format::Xz => Ok(Box::new(StreamReader::open(path, Codec::Xz)?)),
         Format::Zstd => Ok(Box::new(StreamReader::open(path, Codec::Zstd)?)),
+        Format::Lzma => Ok(Box::new(StreamReader::open(path, Codec::Lzma)?)),
+        Format::Lzip => Ok(Box::new(StreamReader::open(path, Codec::Lzip)?)),
+        Format::Brotli => Ok(Box::new(StreamReader::open(path, Codec::Brotli)?)),
+        Format::Lz4 => Ok(Box::new(StreamReader::open(path, Codec::Lz4)?)),
+        Format::Iso => Ok(Box::new(IsoReader::open(path)?)),
         other => Err(PlicoError::Unsupported(other.to_string())),
     }
 }
@@ -449,6 +464,31 @@ pub fn extract(
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
+        Format::Lzma => {
+            let r = StreamReader::open(path, Codec::Lzma)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
+        }
+        Format::Lzip => {
+            let r = StreamReader::open(path, Codec::Lzip)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
+        }
+        Format::Brotli => {
+            let r = StreamReader::open(path, Codec::Brotli)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
+        }
+        Format::Lz4 => {
+            let r = StreamReader::open(path, Codec::Lz4)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
+        }
+        Format::Iso => {
+            let r = IsoReader::open(path)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
+        }
         other => Err(PlicoError::Unsupported(other.to_string())),
     }
 }
@@ -479,6 +519,11 @@ pub fn verify(
         Format::Bzip2 => StreamReader::open(path, Codec::Bzip2)?.verify(should_cancel),
         Format::Xz => StreamReader::open(path, Codec::Xz)?.verify(should_cancel),
         Format::Zstd => StreamReader::open(path, Codec::Zstd)?.verify(should_cancel),
+        Format::Lzma => StreamReader::open(path, Codec::Lzma)?.verify(should_cancel),
+        Format::Lzip => StreamReader::open(path, Codec::Lzip)?.verify(should_cancel),
+        Format::Brotli => StreamReader::open(path, Codec::Brotli)?.verify(should_cancel),
+        Format::Lz4 => StreamReader::open(path, Codec::Lz4)?.verify(should_cancel),
+        Format::Iso => IsoReader::open(path)?.verify(password, should_cancel),
         other => Err(PlicoError::Unsupported(other.to_string())),
     }
 }

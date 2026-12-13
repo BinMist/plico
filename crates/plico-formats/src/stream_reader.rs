@@ -2,6 +2,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use std::io::BufReader;
+
 use bzip2::read::BzDecoder;
 use flate2::read::MultiGzDecoder;
 use plico_core::{
@@ -20,6 +22,14 @@ pub enum Codec {
     Bzip2,
     Xz,
     Zstd,
+    /// LZMA-alone（`.lzma`），xz 的 `--format=lzma`
+    Lzma,
+    /// lzip（`.lz`）
+    Lzip,
+    /// Brotli（`.br`）
+    Brotli,
+    /// LZ4 帧格式（`.lz4`）
+    Lz4,
 }
 
 impl Codec {
@@ -29,6 +39,10 @@ impl Codec {
             Codec::Bzip2 => Format::Bzip2,
             Codec::Xz => Format::Xz,
             Codec::Zstd => Format::Zstd,
+            Codec::Lzma => Format::Lzma,
+            Codec::Lzip => Format::Lzip,
+            Codec::Brotli => Format::Brotli,
+            Codec::Lz4 => Format::Lz4,
         }
     }
 
@@ -38,6 +52,10 @@ impl Codec {
             Codec::Bzip2 => &["bz2", "bzip2"],
             Codec::Xz => &["xz"],
             Codec::Zstd => &["zst", "zstd"],
+            Codec::Lzma => &["lzma"],
+            Codec::Lzip => &["lz"],
+            Codec::Brotli => &["br", "brotli"],
+            Codec::Lz4 => &["lz4"],
         }
     }
 }
@@ -175,6 +193,18 @@ pub fn decoder(path: &Path, codec: Codec) -> Result<Box<dyn Read>> {
             zstd::stream::read::Decoder::new(file)
                 .map_err(|e| PlicoError::Corrupt(e.to_string()))?,
         ),
+        // lzma-alone：13 字节头由 liblzma 的 alone 解码器自己吃
+        Codec::Lzma => Box::new(
+            xz2::read::XzDecoder::new_stream(
+                file,
+                xz2::stream::Stream::new_lzma_decoder(u64::MAX)
+                    .map_err(|e| PlicoError::Corrupt(e.to_string()))?,
+            ),
+        ),
+        // lzip 自带多成员处理，直接套 read::Read
+        Codec::Lzip => Box::new(lzma_rust2::LzipReader::new(BufReader::new(file))),
+        Codec::Brotli => Box::new(brotli::Decompressor::new(file, 64 * 1024)),
+        Codec::Lz4 => Box::new(lz4_flex::frame::FrameDecoder::new(BufReader::new(file))),
     })
 }
 

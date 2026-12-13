@@ -150,6 +150,10 @@ const EXT_OF: Record<CreateFormat, string> = {
   "tar.bz2": ".tar.bz2",
   "tar.xz": ".tar.xz",
   "tar.zst": ".tar.zst",
+  lzma: ".lzma",
+  lz: ".lz",
+  br: ".br",
+  lz4: ".lz4",
 };
 
 export function formatLabel(format: string): string {

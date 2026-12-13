@@ -1067,6 +1067,10 @@ fn create_archive(
         "bz2" => plico_formats::OutputFormat::Bz2,
         "xz" => plico_formats::OutputFormat::Xz,
         "zst" => plico_formats::OutputFormat::Zstd,
+        "lzma" => plico_formats::OutputFormat::Lzma,
+        "lz" | "lzip" => plico_formats::OutputFormat::Lzip,
+        "br" | "brotli" => plico_formats::OutputFormat::Brotli,
+        "lz4" => plico_formats::OutputFormat::Lz4,
         other => return Err(format!("不支持写入 {other} 格式")),
     };
     if sources.is_empty() {
