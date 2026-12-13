@@ -30,7 +30,7 @@ impl Preset {
     fn sanitize(mut self) -> Self {
         if !matches!(
             self.format.as_str(),
-            "zip" | "7z" | "tar" | "tar.gz" | "tar.bz2" | "tar.xz" | "tar.zst"
+            "zip" | "7z" | "rar" | "tar" | "tar.gz" | "tar.bz2" | "tar.xz" | "tar.zst"
         ) {
             self.format = "zip".to_string();
         }

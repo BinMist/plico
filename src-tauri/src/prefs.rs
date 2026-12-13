@@ -92,7 +92,9 @@ impl Prefs {
         }
         if !matches!(
             self.default_format.as_str(),
-            "zip" | "7z" | "tar" | "tar.gz" | "tar.bz2" | "tar.xz" | "tar.zst"
+            // rar 也收：系统里没装 `rar` 时前端不会摆出这一项，但用户可能
+            // 先装着 rar 设成默认、之后又卸了——这是用户的选择，不该悄悄改回 zip
+            "zip" | "7z" | "rar" | "tar" | "tar.gz" | "tar.bz2" | "tar.xz" | "tar.zst"
         ) {
             self.default_format = "zip".to_string();
         }
@@ -252,7 +254,7 @@ mod tests {
         let prefs = Prefs {
             locale: "fr".to_string(),
             conflict: "merge".to_string(),
-            default_format: "rar".to_string(),
+            default_format: "lha".to_string(),
             temp_keep_days: 99_999,
             level: 42,
             split_mb: 999_999,
