@@ -184,6 +184,8 @@ pub struct CreateReport {
     pub outputs: Vec<PathBuf>,
     /// 已删除的源个数（`delete_source`）
     pub deleted: usize,
+    /// `each` 模式下建失败的源个数（其余源照常成包）
+    pub failed: usize,
 }
 
 /// 目标已存在就退成 `a (1).zip`，和 Finder / 系统解压的行为一致。
@@ -266,19 +268,27 @@ fn create_each(
             });
         };
 
-        let one = create_one(
+        // 单个源失败不拖垮整批：这一批是多选拖进来的，一个坏路径不该让
+        // 另外九个包跟着不建。失败计数最后随通知报给用户。
+        match create_one(
             &target,
             std::slice::from_ref(source),
             &opts,
             &mut cb,
             should_cancel,
-        )?;
-        merged.files += one.files;
-        merged.bytes += one.bytes;
-        merged.skipped += one.skipped;
-        merged.parts += one.parts;
-        merged.deleted += one.deleted;
-        merged.outputs.extend(one.outputs);
+        ) {
+            Ok(one) => {
+                merged.files += one.files;
+                merged.bytes += one.bytes;
+                merged.skipped += one.skipped;
+                merged.parts += one.parts;
+                merged.deleted += one.deleted;
+                merged.outputs.extend(one.outputs);
+            }
+            // 取消是用户的意图，整批停在这里
+            Err(PlicoError::Cancelled) => return Err(PlicoError::Cancelled),
+            Err(_) => merged.failed += 1,
+        }
     }
 
     merged.dest = merged
@@ -286,6 +296,10 @@ fn create_each(
         .first()
         .cloned()
         .unwrap_or_else(|| archive.to_path_buf());
+    // 一个包都没建出来就不算成功，免得界面报「已创建 0 个包」还打勾
+    if merged.outputs.is_empty() && merged.failed > 0 {
+        return Err(PlicoError::Other(format!("{} 个源都没建成包", merged.failed)));
+    }
     Ok(merged)
 }
 

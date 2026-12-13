@@ -20,6 +20,8 @@ export interface Prefs {
   conflict: ConflictPolicy;
   defaultFormat: string;
   excludeMac: boolean;
+  /** 一次拖进多个项目时各自成包；关着就合成一个包 */
+  eachSource: boolean;
   verify: boolean;
   revealAfterExtract: boolean;
   autoCheckUpdate: boolean;
@@ -49,6 +51,7 @@ export const DEFAULT_PREFS: Prefs = {
   conflict: "rename",
   defaultFormat: "zip",
   excludeMac: true,
+  eachSource: false,
   verify: false,
   revealAfterExtract: false,
   autoCheckUpdate: true,
@@ -107,6 +110,7 @@ export const usePrefsStore = defineStore("prefs", {
         conflict: this.conflict,
         defaultFormat: this.defaultFormat,
         excludeMac: this.excludeMac,
+        eachSource: this.eachSource,
         verify: this.verify,
         revealAfterExtract: this.revealAfterExtract,
         extractIntoFolder: this.extractIntoFolder,

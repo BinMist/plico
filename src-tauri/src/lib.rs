@@ -42,6 +42,21 @@ fn take_pending_open(
         .and_then(|mut slot| slot.remove(window.label()))
 }
 
+/// Finder 里一次选中多个文件「用 Plico 打开」时，事件可能成串到来、也可能早于
+/// 前端监听注册。先全部攒在这里，前端收到一次信号就把整批取走——这样既能防丢，
+/// 也能让「多个项目各自成包」拿到真正的一批，而不是被拆成几次单个处理。
+#[derive(Default)]
+struct PendingFiles(Mutex<Vec<String>>);
+
+#[tauri::command]
+fn take_pending_files(state: State<'_, PendingFiles>) -> Vec<String> {
+    state
+        .0
+        .lock()
+        .map(|mut queue| std::mem::take(&mut *queue))
+        .unwrap_or_default()
+}
+
 /// 读偏好设置。前端启动时取一次，设置面板改了再取。
 #[tauri::command]
 fn prefs_get(app: tauri::AppHandle) -> prefs::Prefs {
@@ -429,6 +444,9 @@ struct JobDone {
     /// 已删除的源个数
     #[serde(default)]
     deleted: usize,
+    /// `each` 模式下没建成的源个数
+    #[serde(default)]
+    failed: usize,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -1129,6 +1147,7 @@ fn create_archive(
                             .map(|p| p.to_string_lossy().to_string())
                             .collect(),
                         deleted: report.deleted,
+                        failed: report.failed,
                     },
                 );
                 notify_finished(&window, "create", &report.dest.to_string_lossy(), report.files);
@@ -1325,6 +1344,7 @@ fn start_extract(
                         parts: 0,
                         outputs: Vec::new(),
                         deleted: 0,
+                        failed: 0,
                     },
                 );
                 notify_finished(&window, "extract", &notify_name, report.files);
@@ -1745,6 +1765,7 @@ pub fn run() {
         // 条目拖到访达：插件把文件列表交给系统的拖拽会话
         .plugin(tauri_plugin_drag::init())
         .manage(PendingOpen::default())
+        .manage(PendingFiles::default())
         .manage(Jobs::default())
         .manage(Conflicts::default())
         .manage(ArchiveCache::default())
@@ -1792,6 +1813,7 @@ pub fn run() {
             copy_to_clipboard,
             prepare_drag,
             take_pending_open,
+            take_pending_files,
             open_browse,
             extract_archive,
             create_archive,
@@ -1854,17 +1876,14 @@ pub fn run() {
                     "file" => {
                         let Ok(path) = url.to_file_path() else { continue };
                         let path = path.to_string_lossy().to_string();
-                        match urlcmd::active_window(handle) {
-                            Some(window) => {
-                                let _ = window.emit("plico://open", path);
+                        if let Some(state) = handle.try_state::<PendingFiles>() {
+                            if let Ok(mut queue) = state.0.lock() {
+                                queue.push(path);
                             }
-                            None => {
-                                if let Some(state) = handle.try_state::<PendingOpen>() {
-                                    if let Ok(mut slot) = state.0.lock() {
-                                        slot.insert("main".to_string(), path);
-                                    }
-                                }
-                            }
+                        }
+                        // 只发一个「有东西进来了」的信号，内容由前端整批取走
+                        if let Some(window) = urlcmd::active_window(handle) {
+                            let _ = window.emit("plico://pending", ());
                         }
                     }
                     _ => {}

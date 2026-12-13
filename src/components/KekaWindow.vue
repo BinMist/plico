@@ -115,6 +115,8 @@ function percent(task: Task): number {
 }
 
 function titleOf(task: Task): string {
+  // 批量建包的名字本身就是一句话（「批量建包（3 项）」），不再套「创建 "…"」
+  if (task.kind === "create" && task.batchSize) return task.name;
   return task.kind === "create"
     ? t("keka.task.creating", { name: task.name })
     : t("keka.task.extracting", { name: task.name });

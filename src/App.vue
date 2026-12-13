@@ -96,12 +96,14 @@ onMounted(async () => {
       void tasks.accept(event.payload.paths);
     });
 
-    // Finder 里「用 Plico 打开」：包就解，别的就压（Keka 也是这么分流）
-    unlistenOpen = await listen<string>("plico://open", (event) => {
-      const path = event.payload;
-      if (!path) return;
-      if (isArchivePath(path)) void tasks.extract(path);
-      else void tasks.compress([path]);
+    // Finder 里「用 Plico 打开」：包就解，别的就压（Keka 也是这么分流）。
+    // 一次选了多个也只发一个信号，这里整批取走再分流——批量建包要靠这一整批。
+    const drainPending = async () => {
+      const paths = await invoke<string[]>("take_pending_files").catch(() => [] as string[]);
+      if (paths.length) await tasks.accept(paths);
+    };
+    unlistenOpen = await listen("plico://pending", () => {
+      void drainPending();
     });
 
     unlistenService = await listen<{ message: string }>("service://result", (event) => {
@@ -153,12 +155,14 @@ onMounted(async () => {
       }),
     ]);
 
-    // 事件可能早于监听注册，启动时补取一次待打开路径
+    // 事件可能早于监听注册，启动时补取一次待打开路径（深链给的单个路径）与
+    // 「用 Plico 打开」攒下的一批
     const pending = await invoke<string | null>("take_pending_open");
     if (pending) {
       if (isArchivePath(pending)) await tasks.extract(pending);
       else await tasks.compress([pending]);
     }
+    await drainPending();
 
     if (prefs.autoCheckUpdate) void updater.check(true);
   } catch (err) {

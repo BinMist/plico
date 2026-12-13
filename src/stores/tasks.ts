@@ -54,6 +54,8 @@ export interface Task {
   message: string;
   /** 失败原因 */
   error: string;
+  /** 批量建包：这一批有几个源（非批量时不设） */
+  batchSize?: number;
   startedAt: number;
 }
 
@@ -78,6 +80,8 @@ interface DonePayload {
   parts?: number;
   outputs?: string[];
   deleted?: number;
+  /** each 模式下没建成的源个数 */
+  failed?: number;
 }
 
 interface ErrorPayload {
@@ -211,26 +215,32 @@ export const useTasksStore = defineStore("tasks", {
       void listen<DonePayload>("job://done", (event) => {
         const task = find(event.payload.jobId);
         if (!task) return;
-        const { files, skipped, deleted = 0, outputs = [], parts = 0 } = event.payload;
+        const { files, skipped, deleted = 0, outputs = [], parts = 0, failed = 0 } = event.payload;
         if (event.payload.dest) task.dest = event.payload.dest;
         task.status = "done";
         this.pump();
         task.filesDone = files;
         if (event.payload.bytes) task.bytesDone = event.payload.bytes;
         if (task.kind === "create") {
-          // 分卷的 dest 是第一段，标题回到整包名，段数写在副标题里
-          const name = parts > 1
-            ? basename(task.dest).replace(/\.\d{3}$/, "")
-            : basename(task.dest);
           // 判断顺序不能反：分卷时 outputs 也多于一条，先看 parts 才不会被当成「分别创建」
-          if (parts > 1) {
+          const split = parts > 1;
+          const batch = !split && Boolean(task.batchSize);
+          if (split) {
+            // 分卷的 dest 是第一段，标题回到整包名，段数写在副标题里
+            task.name = basename(task.dest).replace(/\.\d{3}$/, "");
             task.message = t("keka.done.split", { n: parts });
-          } else if (outputs.length > 1) {
-            task.message = t("keka.done.each", { n: outputs.length });
+          } else if (batch) {
+            // 批量建包：标题写总项数，副标题报成功与失败
+            task.name = t("keka.batchName", { n: task.batchSize ?? outputs.length });
+            task.message = failed
+              ? t("keka.done.batchFailed", { n: outputs.length, m: failed })
+              : t("keka.done.each", { n: outputs.length });
+            // 点一下定位的是第一批产物所在的目录
+            task.dest = outputs[0].replace(/\/[^/]+$/, "");
           } else {
+            task.name = basename(task.dest);
             task.message = t("keka.done.created");
           }
-          task.name = name;
           if (deleted) task.message += ` · ${t("keka.done.deleted", { n: deleted })}`;
         } else {
           const bits = [t("keka.done.extracted", { n: files })];
@@ -262,7 +272,13 @@ export const useTasksStore = defineStore("tasks", {
       const prefs = usePrefsStore();
       const format = (prefs.defaultFormat || "zip") as CreateFormat;
       const dir = dirname(sources[0]);
-      const base = sources.length === 1 ? stem(sources[0]) : t("keka.multiName");
+      // 批量建包：多个项目时各自成包，每个包用源名，落回源旁边
+      const each = prefs.eachSource && sources.length > 1;
+      const base = sources.length === 1
+        ? stem(sources[0])
+        : each
+          ? t("keka.batchName", { n: sources.length })
+          : t("keka.multiName");
       const wanted = `${dir}/${base}${EXT_OF[format] ?? ".zip"}`;
 
       let dest = wanted;
@@ -275,13 +291,15 @@ export const useTasksStore = defineStore("tasks", {
       this.enqueue(
         {
           kind: "create",
-          name: basename(dest),
+          name: each ? t("keka.batchName", { n: sources.length }) : basename(dest),
           dest,
           source: sources[0],
           filesTotal: sources.length,
+          batchSize: each ? sources.length : undefined,
         },
         () =>
           createArchive(sources, dest, format, LEVEL_PRESETS[prefs.level] ?? 5, {
+            each,
             // 密码不经过前端：设过「记住密码」由后端从钥匙串取
             split: prefs.splitMb > 0 ? prefs.splitMb * 1024 * 1024 : undefined,
             excludeMac: prefs.excludeMac,
@@ -314,7 +332,10 @@ export const useTasksStore = defineStore("tasks", {
      * 现在超出上限的排着，界面上能看见还有几个在等。
      */
     enqueue(
-      seed: Pick<Task, "kind" | "name" | "dest" | "source"> & { filesTotal?: number },
+      seed: Pick<Task, "kind" | "name" | "dest" | "source"> & {
+        filesTotal?: number;
+        batchSize?: number;
+      },
       launch: () => Promise<string>,
     ) {
       const id = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
@@ -335,6 +356,7 @@ export const useTasksStore = defineStore("tasks", {
         etaSeconds: null,
         message: "",
         error: "",
+        batchSize: seed.batchSize,
         startedAt: 0,
       });
       this.trim();

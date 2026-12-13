@@ -157,6 +157,7 @@ function toggle(
     | "revealAfterExtract"
     | "extractIntoFolder"
     | "excludeMac"
+    | "eachSource"
     | "encryptHeader"
     | "verify"
     | "solid",
@@ -373,6 +374,17 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
           <p v-if="passwordError" class="col-tip error">{{ passwordError }}</p>
           <p v-else class="col-tip">{{ t("settings.password.tip") }}</p>
         </div>
+
+        <label class="pref-row">
+          <span class="pref-label">{{ t("settings.eachSource") }}</span>
+          <input
+            class="check"
+            type="checkbox"
+            :checked="prefs.eachSource"
+            @change="toggle('eachSource', ($event.target as HTMLInputElement).checked)"
+          />
+        </label>
+        <p class="col-tip pref-hint">{{ t("settings.eachSource.tip") }}</p>
 
         <label class="pref-row">
           <span class="pref-label">{{ t("settings.excludeMac") }}</span>
