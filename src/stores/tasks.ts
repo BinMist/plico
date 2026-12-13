@@ -312,7 +312,7 @@ export const useTasksStore = defineStore("tasks", {
     ) {
       const id = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
       launches.set(id, launch);
-      this.tasks.unshift({
+      this.tasks.push({
         id,
         kind: seed.kind,
         status: "queued",
@@ -334,6 +334,26 @@ export const useTasksStore = defineStore("tasks", {
       this.pump();
     },
 
+    /**
+     * 调整队列顺序。`index` 是目标任务在数组里的位置；只有还没启动（queued）
+     * 的任务能动，正在跑的和已经结束的都不接受拖动。
+     */
+    move(id: string, index: number) {
+      const from = this.tasks.findIndex((task) => task.id === id);
+      if (from < 0 || this.tasks[from].status !== "queued") return;
+      const task = this.tasks.splice(from, 1)[0];
+      const to = Math.max(0, Math.min(index, this.tasks.length));
+      this.tasks.splice(to, 0, task);
+    },
+
+    /** 插队：挪到所有排队任务的最前面（已经跑着的动不了，只能排到它们后面）。 */
+    prioritize(id: string) {
+      const task = this.tasks.find((item) => item.id === id);
+      if (!task || task.status !== "queued") return;
+      const firstQueued = this.tasks.findIndex((item) => item.status === "queued");
+      this.move(id, firstQueued);
+    },
+
     /** 把队列里的任务补到并发上限。任何任务结束时都要再调一次。 */
     pump() {
       const limit = Math.max(1, usePrefsStore().concurrency || 1);
@@ -342,8 +362,8 @@ export const useTasksStore = defineStore("tasks", {
         (task) => task.status === "running" || task.status === "paused",
       ).length;
       while (running < limit) {
-        // tasks 是「新的在前」，所以最早的排队任务在末尾
-        const next = [...this.tasks].reverse().find((task) => task.status === "queued");
+        // 列表顺序就是执行顺序：最上面那个还没启动的就是下一个
+        const next = this.tasks.find((task) => task.status === "queued");
         if (!next) break;
         const launch = launches.get(next.id);
         launches.delete(next.id);
@@ -458,7 +478,14 @@ export const useTasksStore = defineStore("tasks", {
 
     /** 只留最近 30 条，窗口不是日志 */
     trim() {
-      if (this.tasks.length > 30) this.tasks.length = 30;
+      // 超长时只淘汰最早的已结束任务，不能把还在排队的任务顺手删掉
+      while (this.tasks.length > 30) {
+        const idx = this.tasks.findIndex(
+          (task) => task.status === "done" || task.status === "failed" || task.status === "cancelled",
+        );
+        if (idx < 0) break;
+        this.tasks.splice(idx, 1);
+      }
     },
   },
 });

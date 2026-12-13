@@ -164,7 +164,55 @@ function onTaskDouble(task: Task) {
   void openBrowse(task.source);
 }
 
+/* ---------- 队列排序：拖拽重排 + 一键插队 ---------- */
+
+const listEl = ref<HTMLElement | null>(null);
+let sorting: { id: string; y: number; moved: boolean } | null = null;
+let sortSuppressClick = false;
+
+/** 按下排队中的任务：先记位置，移动超过阈值才算拖动，纯点击不受影响 */
+function onTaskPointerDown(task: Task, event: PointerEvent) {
+  if (event.button !== 0 || task.status !== "queued") return;
+  if ((event.target as HTMLElement).closest("button")) return;
+  sorting = { id: task.id, y: event.clientY, moved: false };
+  // 抓住指针：拖出这一行甚至拖出窗口也不丢事件
+  (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  window.addEventListener("pointermove", onSortMove);
+  window.addEventListener("pointerup", onSortEnd, { once: true });
+}
+
+/** 拖动时实时换位：指针跨过某一行中线就把自己挪过去 */
+function onSortMove(event: PointerEvent) {
+  if (!sorting) return;
+  if (!sorting.moved) {
+    if (Math.abs(event.clientY - sorting.y) < 4) return;
+    sorting.moved = true;
+    sortSuppressClick = true;
+  }
+  const rows = listEl.value?.querySelectorAll<HTMLElement>(".task");
+  if (!rows) return;
+  let target = rows.length;
+  rows.forEach((row, index) => {
+    const rect = row.getBoundingClientRect();
+    if (event.clientY < rect.top + rect.height / 2) target = Math.min(target, index);
+  });
+  const from = tasks.tasks.findIndex((task) => task.id === sorting!.id);
+  if (from < 0) return;
+  // 数组下标 vs 插入位：往下拖时目标位要减一（自己先被摘掉）
+  const to = target > from ? target - 1 : target;
+  if (to !== from) tasks.move(sorting.id, to);
+}
+
+function onSortEnd() {
+  window.removeEventListener("pointermove", onSortMove);
+  sorting = null;
+}
+
 function onTaskClick(task: Task) {
+  if (sortSuppressClick) {
+    sortSuppressClick = false;
+    return;
+  }
   if (task.status === "done") void tasks.reveal(task);
 }
 </script>
@@ -234,13 +282,14 @@ function onTaskClick(task: Task) {
       </div>
     </header>
 
-    <div v-if="tasks.tasks.length" class="task-list" @click="formatOpen = false">
+    <div v-if="tasks.tasks.length" ref="listEl" class="task-list" @click="formatOpen = false">
       <article
         v-for="task in tasks.tasks"
         :key="task.id"
         class="task"
         :class="[task.status, { clickable: task.status === 'done' }]"
         :title="task.status === 'done' ? t('keka.task.reveal') : task.dest"
+        @pointerdown="onTaskPointerDown(task, $event)"
         @click="onTaskClick(task)"
         @dblclick="onTaskDouble(task)"
       >
@@ -259,6 +308,17 @@ function onTaskClick(task: Task) {
         <div class="task-main">
           <div class="task-row">
             <span class="task-title">{{ titleOf(task) }}</span>
+            <button
+              v-if="task.status === 'queued'"
+              type="button"
+              class="task-priority"
+              :title="t('keka.task.priority')"
+              @click.stop="tasks.prioritize(task.id)"
+            >
+              <svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true">
+                <path d="M6.5 10.5V3.2m0 0L3.4 6.3M6.5 3.2l3.1 3.1" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
             <button
               v-if="task.status === 'running' || task.status === 'paused'"
               type="button"
@@ -559,6 +619,25 @@ function onTaskClick(task: Task) {
 .task + .task { margin-top: 2px; }
 .task:hover { background: rgb(var(--ink-rgb) / 0.04); }
 .task.clickable { cursor: pointer; }
+.task.queued { cursor: grab; }
+.task.queued:active { cursor: grabbing; }
+
+/* 插队只在排队任务上出现，且平时不挡标题 */
+.task-priority {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: rgb(var(--ink-rgb) / 0.45);
+  cursor: default;
+  opacity: 0;
+}
+
+.task:hover .task-priority { opacity: 1; }
+.task-priority:hover { color: rgb(var(--ink-rgb) / 0.8); }
 
 .task-icon {
   flex: 0 0 auto;
