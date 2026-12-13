@@ -213,6 +213,7 @@ async function open(target: string) {
   sort.value = null;
   desc.value = false;
   picked.value = [];
+  filesCache.clear();
   status.value = "";
   path.value = target;
   void win.setTitle(`Plico — ${basename(target)}`);
@@ -228,9 +229,14 @@ function unlock() {
 function pickState(entry: Entry | null): "on" | "part" | "off" {
   if (!entry) return "off";
   if (pickedSet.value.has(entry.path)) return "on";
-  const covered = picked.value.some((path) => entry.path.startsWith(path));
+  // 目录前缀不带尾斜杠，比较时要按路径边界判，否则 src 会把 src2 也算进去
+  const covered = picked.value.some(
+    (path) => entry.path === path || entry.path.startsWith(`${path}/`),
+  );
   if (covered) return "on";
-  if (entry.isDir && picked.value.some((path) => path.startsWith(entry.path))) return "part";
+  if (entry.isDir && picked.value.some((path) => path.startsWith(`${entry.path}/`))) {
+    return "part";
+  }
   return "off";
 }
 
@@ -258,6 +264,70 @@ async function listUnder(dir: string): Promise<string[]> {
   return out;
 }
 
+/** 某个目录下的文件路径（缓存住：同一份归档反复勾选不用重复问后端） */
+const filesCache = new Map<string, string[]>();
+
+async function filesUnder(dir: string): Promise<string[]> {
+  const cached = filesCache.get(dir);
+  if (cached) return cached;
+  const prefix = `${dir}/`;
+  const out: string[] = [];
+  const limit = 1000;
+  for (let offset = 0; ; offset += limit) {
+    const page = await listArchive(
+      path.value,
+      offset,
+      limit,
+      prefix,
+      null,
+      false,
+      [],
+      password.value || null,
+    );
+    if (page.entries.length === 0) break;
+    for (const entry of page.entries) {
+      if (!entry.isDir && entry.path.startsWith(prefix)) out.push(entry.path);
+    }
+    if (offset + limit >= page.total) break;
+  }
+  filesCache.set(dir, out);
+  return out;
+}
+
+/** 这个文件是否已被选中（显式勾选，或落在某个整选目录下） */
+function isPicked(target: string): boolean {
+  if (pickedSet.value.has(target)) return true;
+  return picked.value.some((item) => target.startsWith(`${item}/`));
+}
+
+function ancestorDirs(target: string): string[] {
+  const out: string[] = [];
+  let cut = target.lastIndexOf("/");
+  while (cut > 0) {
+    out.push(target.slice(0, cut));
+    cut = target.lastIndexOf("/", cut - 1);
+  }
+  return out.reverse();
+}
+
+/**
+ * 逐条把某个目录的子项全勾上之后，把这一堆具体路径收成一个目录前缀。
+ * 从浅到深处理：上层目录先收掉，下层的自然被覆盖，不用再展开一遍。
+ */
+async function collapseSatisfied(dirs: string[]) {
+  for (const dir of dirs) {
+    if (picked.value.includes(dir)) continue;
+    if (picked.value.some((item) => dir.startsWith(`${item}/`))) continue;
+    const files = await filesUnder(dir);
+    if (files.length === 0) continue;
+    if (!files.every((file) => isPicked(file))) continue;
+    picked.value = [
+      ...picked.value.filter((item) => item !== dir && !item.startsWith(`${dir}/`)),
+      dir,
+    ];
+  }
+}
+
 /** 全选：把当前视图（含筛选、折叠）里的文件一次勾上 */
 async function selectAll() {
   if (!total.value || selecting.value) return;
@@ -272,6 +342,14 @@ async function selectAll() {
       password.value || null,
     );
     picked.value = paths;
+    // 整目录都选中了就收回成前缀，否则目录行会一直显示半勾
+    const dirs = new Set<string>();
+    for (const file of paths) {
+      for (const dir of ancestorDirs(file)) dirs.add(dir);
+    }
+    await collapseSatisfied(
+      [...dirs].sort((a, b) => a.split("/").length - b.split("/").length),
+    );
   } catch (err) {
     status.value = err instanceof Error ? err.message : String(err);
   } finally {
@@ -310,6 +388,8 @@ async function toggleEntry(entry: Entry) {
     return;
   }
   picked.value = [...picked.value, target];
+  // 一个目录里的文件被逐条勾满时，自动转成勾整个目录
+  await collapseSatisfied(ancestorDirs(target));
 }
 
 const destName = computed(() => (prefs.extractIntoFolder ? `${archiveStem()}/` : ""));

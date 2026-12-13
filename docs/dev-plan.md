@@ -575,3 +575,14 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
 - 端到端：设置里格式 7Z + 分卷 1 MB（偏好走 keychain 里的密码），主窗选三个 400 KB 文件压缩 → 产物 `归档.7z.001`（1 MB）与 `.002`（148 KB）；`7zz l -slt -plegacy-9000` 显示 `7zAES`、条目齐全；`7zz t -pwrong` 报错。
 - 全选：`/tmp/demo.zip`（101 条目，其中 12 个目录）点「全选」得「已选 89 项」，点「取消选择」回到 101 个条目。
 - 清除：设置里点「清除」后 `security find-generic-password` 报 item not found、`rememberPassword: false`。
+
+**补：逐条勾满目录自动转勾满（2026-12-13）**
+
+P7b 留下的第二个尾巴。之前把 `src/stores` 里的文件一条条勾上，目录只会一直是半勾——因为选中集里存的是三条具体路径，没人替它归纳。
+
+- 新逻辑在 `BrowseApp.vue`：勾上文件后拿它的祖先目录链（浅→深）依次检查，某目录下的**全部文件**都在选中集里，就把这些路径换成一个目录前缀；上层目录先收掉，下层自然被覆盖，不用重复展开。
+- 「全部文件」通过 `filesUnder(dir)` 拿，按归档缓存住（`filesCache`，换包时清空），50k 条目的包也不会因为勾一下就翻整包。
+- 「全选」同样跑一遍收敛：否则全选后所有目录都停在半勾。现在 `/tmp/demo.zip`（101 条目 / 12 个目录）全选显示「已选 5 项」（5 个顶层目录），目录行全部是勾满。
+- 顺手修了前缀比较的边界问题：目录前缀不带尾斜杠，`startsWith("src")` 会把 `src2.txt` 也算成已选。`pickState` 与 `isPicked` 都改成 `path === prefix || path.startsWith(prefix + "/")`。
+
+验证：清空选择后逐条勾 `prefs.ts / tasks.ts / update.ts`，勾到第三条时 `stores` 变成勾满、底栏从「已选 3 项」变成「已选 1 项」（即 `src/stores` 这一个前缀）。
