@@ -175,7 +175,7 @@ impl TarReader {
                 continue;
             }
 
-            let target = match resolve_target(&options.dest, &options.mapped(&path), options.conflict) {
+            let target = match options.target(&path) {
                 Ok(Some(target)) => target,
                 Ok(None) => {
                     report.skipped += 1;

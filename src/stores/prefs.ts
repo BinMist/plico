@@ -9,7 +9,7 @@ import { prefsGet, prefsSet } from "../api";
 import { setLocale } from "../i18n";
 import type { LocalePref } from "../i18n";
 
-export type ConflictPolicy = "rename" | "skip" | "overwrite";
+export type ConflictPolicy = "rename" | "skip" | "overwrite" | "ask";
 export type SymlinkPolicy = "skip" | "store" | "follow";
 
 /** 五档压缩方法真正传给引擎的值（对齐 Keka：跳档，不是连续 0–9） */

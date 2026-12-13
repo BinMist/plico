@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use bzip2::read::BzDecoder;
 use flate2::read::MultiGzDecoder;
 use plico_core::{
-    apply_metadata, resolve_target, write_entry_stream, ArchiveInfo, ArchiveReader, Entry, ExtractOptions,
+    apply_metadata, write_entry_stream, ArchiveInfo, ArchiveReader, Entry, ExtractOptions,
     ExtractReport, Format, PlicoError, Progress, Result,
 };
 use xz2::read::XzDecoder;
@@ -79,7 +79,7 @@ impl StreamReader {
         if !options.accepts(&entry.path) {
             return Ok(report);
         }
-        let target = match resolve_target(&options.dest, &options.mapped(&entry.path), options.conflict) {
+        let target = match options.target(&entry.path) {
             Ok(Some(target)) => target,
             Ok(None) => {
                 report.skipped += 1;

@@ -11,8 +11,9 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import KekaWindow from "./components/KekaWindow.vue";
 import PasswordDialog from "./components/PasswordDialog.vue";
+import ConflictDialog from "./components/ConflictDialog.vue";
 import UpdateDialog from "./components/UpdateDialog.vue";
-import { openBrowse, pickArchive, pickFiles } from "./api";
+import { openBrowse, pickArchive, pickDirectory, pickFiles } from "./api";
 import { usePrefsStore } from "./stores/prefs";
 import { isArchivePath, useTasksStore } from "./stores/tasks";
 import { useUpdateStore } from "./stores/update";
@@ -121,6 +122,12 @@ onMounted(async () => {
         const path = await pickArchive();
         if (path) await tasks.extract(path);
       }),
+      listen("menu://extract-to", async () => {
+        const archive = await pickArchive();
+        if (!archive) return;
+        const dest = await pickDirectory(t("keka.pick.dest"));
+        if (dest) await tasks.extract(archive, undefined, dest);
+      }),
       listen("menu://browse-archive", async () => {
         const path = await pickArchive();
         if (path) await openBrowse(path);
@@ -169,6 +176,8 @@ onUnmounted(() => {
       @submit="tasks.submitPassword"
       @close="tasks.dismissPassword"
     />
+
+    <ConflictDialog />
 
     <UpdateDialog
       v-if="updater.update"

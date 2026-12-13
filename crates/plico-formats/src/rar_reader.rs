@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use plico_core::{
-    resolve_target, sanitize_entry_path, write_entry_stream, ArchiveInfo, ArchiveReader, Entry,
+    sanitize_entry_path, write_entry_stream, ArchiveInfo, ArchiveReader, Entry,
     ExtractOptions, ExtractReport, Format, PlicoError, Progress, Result,
 };
 
@@ -372,7 +372,7 @@ impl RarReader {
         // 目录先建，空目录才不会丢
         for dir in &dirs {
             let rel = relative(stage, dir);
-            match resolve_target(&options.dest, &rel, options.conflict) {
+            match options.target(&rel) {
                 Ok(Some(target)) => {
                     let _ = std::fs::create_dir_all(&target);
                 }
@@ -393,7 +393,7 @@ impl RarReader {
             if !options.accepts(&rel) {
                 continue;
             }
-            let target = match resolve_target(&options.dest, &rel, options.conflict) {
+            let target = match options.target(&rel) {
                 Ok(Some(target)) => target,
                 Ok(None) => {
                     report.skipped += 1;
@@ -603,7 +603,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), b"old").unwrap();
-        let target = resolve_target(&dir, "a.txt", ConflictPolicy::Rename)
+        let target = plico_core::resolve_target(&dir, "a.txt", ConflictPolicy::Rename)
             .unwrap()
             .unwrap();
         assert_eq!(target.file_name().unwrap(), "a (1).txt");

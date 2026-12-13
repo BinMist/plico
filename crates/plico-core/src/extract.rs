@@ -13,9 +13,16 @@ pub enum ConflictPolicy {
     /// 默认策略：保留两边，新文件加序号。和解压工具无关，是怕用户丢数据。
     #[default]
     Rename,
+    /// 撞名时问一句。没挂询问回调时退化成 `Rename`（CLI 就属于这种）。
+    Ask,
 }
 
-#[derive(Debug, Clone)]
+/// 撞名时的现场询问：给目标路径，返回这一次要用的策略。
+///
+/// 「应用到全部」由回调的实现方自己记着，核心不关心——它只负责一条一条问。
+pub type ConflictAsk = std::sync::Arc<dyn Fn(&Path) -> ConflictPolicy + Send + Sync>;
+
+#[derive(Clone)]
 pub struct ExtractOptions {
     pub dest: PathBuf,
     pub conflict: ConflictPolicy,
@@ -28,6 +35,21 @@ pub struct ExtractOptions {
     /// 顶层目录改名映射。整包只有一个根目录、根目录又和目标撞名时用，
     /// 否则会出现「目录被改成 x (1)，里面的文件还往 x 里塞」这种半吊子结果。
     pub root_remap: Option<(String, String)>,
+    /// 策略为 `Ask` 时的现场回调；`None` 时按 `Rename` 处理。
+    pub on_conflict: Option<ConflictAsk>,
+}
+
+impl std::fmt::Debug for ExtractOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtractOptions")
+            .field("dest", &self.dest)
+            .field("conflict", &self.conflict)
+            .field("preserve_mode", &self.preserve_mode)
+            .field("only", &self.only)
+            .field("root_remap", &self.root_remap)
+            .field("on_conflict", &self.on_conflict.is_some())
+            .finish()
+    }
 }
 
 impl ExtractOptions {
@@ -39,6 +61,7 @@ impl ExtractOptions {
             password: None,
             only: None,
             root_remap: None,
+            on_conflict: None,
         }
     }
 
@@ -51,6 +74,30 @@ impl ExtractOptions {
             Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{to}{rest}"),
             _ => name.to_string(),
         }
+    }
+
+    /// 按归档内路径算出实际落盘位置，撞名时按当前策略处理。
+    ///
+    /// 策略是 `Ask` 又挂了回调时，把「这个目标已存在」交给上层决定；
+    /// 回调要是不开眼回了 `Ask`，当成 `Rename` 收场，绝不递归问下去。
+    pub fn target(&self, entry_path: &str) -> Result<Option<PathBuf>> {
+        let mapped = self.mapped(entry_path);
+        let policy = match self.conflict {
+            ConflictPolicy::Ask => {
+                let rel = sanitize_entry_path(&mapped)?;
+                let probe = self.dest.join(rel);
+                if probe.exists() {
+                    match self.on_conflict.as_ref().map(|ask| ask(&probe)) {
+                        Some(ConflictPolicy::Ask) | None => ConflictPolicy::Rename,
+                        Some(other) => other,
+                    }
+                } else {
+                    ConflictPolicy::Overwrite
+                }
+            }
+            other => other,
+        };
+        resolve_target(&self.dest, &mapped, policy)
     }
 
     /// 该条目是否在本次解压范围内。
@@ -107,7 +154,8 @@ pub fn resolve_target(
     match policy {
         ConflictPolicy::Overwrite => Ok(Some(target)),
         ConflictPolicy::Skip => Ok(None),
-        ConflictPolicy::Rename => Ok(Some(unique_path(&target))),
+        // 走到这里说明上层没接询问（CLI、或者回调缺失），保守起见加序号
+        ConflictPolicy::Rename | ConflictPolicy::Ask => Ok(Some(unique_path(&target))),
     }
 }
 
@@ -243,6 +291,30 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(second.file_name().unwrap(), "a (2).txt");
+    }
+
+    #[test]
+    fn ask_falls_back_to_rename_without_callback() {
+        let dir = temp_dir("ask-none");
+        fs::write(dir.join("a.txt"), b"old").unwrap();
+        let mut options = ExtractOptions::new(&dir);
+        options.conflict = ConflictPolicy::Ask;
+        let target = options.target("a.txt").unwrap().unwrap();
+        assert_eq!(target.file_name().unwrap(), "a (1).txt");
+    }
+
+    #[test]
+    fn ask_uses_callback_answer() {
+        let dir = temp_dir("ask-cb");
+        fs::write(dir.join("a.txt"), b"old").unwrap();
+        let mut options = ExtractOptions::new(&dir);
+        options.conflict = ConflictPolicy::Ask;
+        options.on_conflict = Some(std::sync::Arc::new(|_: &Path| ConflictPolicy::Overwrite));
+        let target = options.target("a.txt").unwrap().unwrap();
+        assert_eq!(target.file_name().unwrap(), "a.txt");
+
+        options.on_conflict = Some(std::sync::Arc::new(|_: &Path| ConflictPolicy::Skip));
+        assert!(options.target("a.txt").unwrap().is_none());
     }
 
     #[test]

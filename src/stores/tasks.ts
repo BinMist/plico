@@ -279,11 +279,12 @@ export const useTasksStore = defineStore("tasks", {
     },
 
     /** 解压一个包，目标默认是它所在目录（Keka 行为）。 */
-    async extract(path: string, password?: string) {
+    async extract(path: string, password?: string, to?: string) {
       const prefs = usePrefsStore();
-      // 目标目录：默认先建同名文件夹（Keka 的做法），偏好里可以关掉
+      // 目标目录：默认先建同名文件夹（Keka 的做法），偏好里可以关掉；
+      // 用户在「解压到…」里自己挑了落点，就照挑的地方放，不再套一层
       const into = dirname(path);
-      const dest = prefs.extractIntoFolder ? `${into}/${archiveStem(path)}` : into;
+      const dest = to ?? (prefs.extractIntoFolder ? `${into}/${archiveStem(path)}` : into);
       this.enqueue(
         { kind: "extract", name: displayName(path), dest, source: path },
         () => extractArchive(path, dest, prefs.conflict, undefined, password),

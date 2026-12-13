@@ -9,7 +9,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { extractArchive, listAllPaths, listArchive, openEntryExternally, readArchiveInfo } from "./api";
+import { extractArchive, listAllPaths, listArchive, openEntryExternally, pickDirectory, readArchiveInfo } from "./api";
+import ConflictDialog from "./components/ConflictDialog.vue";
 import type { ArchiveInfo, Entry, SortField } from "./types";
 import { basename, humanSize, ratio } from "./types";
 import { t } from "./i18n";
@@ -223,10 +224,10 @@ function archiveStem(): string {
   return name.replace(/\.(tar\.(gz|bz2|xz|zst)|zip|7z|rar|tar|gz|tgz|bz2|xz|zst)$/i, "") || name;
 }
 
-async function extractSelected() {
+async function extractSelected(to?: string) {
   if (!picked.value.length || extracting.value) return;
   const into = path.value.slice(0, path.value.lastIndexOf("/"));
-  const dest = prefs.extractIntoFolder ? `${into}/${archiveStem()}` : into;
+  const dest = to ?? (prefs.extractIntoFolder ? `${into}/${archiveStem()}` : into);
   extracting.value = true;
   status.value = t("browse.extracting", { n: picked.value.length });
   try {
@@ -241,6 +242,14 @@ async function extractSelected() {
     extracting.value = false;
     status.value = message(err);
   }
+}
+
+/** 解压到…：自己挑落点，不再套同名子目录（挑了哪就是哪） */
+async function extractTo() {
+  if (!picked.value.length || extracting.value) return;
+  const target = await pickDirectory(t("browse.pickDest"));
+  if (!target) return;
+  await extractSelected(target);
 }
 
 async function open(target: string) {
@@ -736,12 +745,17 @@ const header = computed(() => {
           </button>
         </template>
         <span v-if="picked.length" class="picked">{{ t("browse.selected", { n: picked.length }) }}</span>
-        <button v-if="picked.length" class="extract" :disabled="extracting" @click="extractSelected">
+        <button v-if="picked.length" class="extract" :disabled="extracting" @click="extractSelected()">
           {{ t("browse.extractSelected") }}
+        </button>
+        <button v-if="picked.length" class="extract ghost" :disabled="extracting" @click="extractTo">
+          {{ t("browse.extractTo") }}
         </button>
         <span v-else-if="total" class="count">{{ t("browse.count", { n: total }) }}</span>
       </div>
     </footer>
+
+    <ConflictDialog />
   </div>
 </template>
 

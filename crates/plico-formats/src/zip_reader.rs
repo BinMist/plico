@@ -122,7 +122,7 @@ impl ZipReader {
                 continue;
             }
 
-            let target = match resolve_target(&options.dest, &options.mapped(&normalized), options.conflict) {
+            let target = match options.target(&normalized) {
                 Ok(Some(target)) => target,
                 Ok(None) => {
                     report.skipped += 1;

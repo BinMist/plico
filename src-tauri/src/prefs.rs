@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager};
 pub struct Prefs {
     /// `system` / `zh` / `en`
     pub locale: String,
-    /// `rename` / `skip` / `overwrite`
+    /// `rename` / `skip` / `overwrite` / `ask`
     pub conflict: String,
     /// 压缩面板的默认格式
     pub default_format: String,
@@ -81,7 +81,10 @@ impl Prefs {
         if !matches!(self.locale.as_str(), "system" | "zh" | "en") {
             self.locale = "system".to_string();
         }
-        if !matches!(self.conflict.as_str(), "rename" | "skip" | "overwrite") {
+        if !matches!(
+            self.conflict.as_str(),
+            "rename" | "skip" | "overwrite" | "ask"
+        ) {
             self.conflict = "rename".to_string();
         }
         if !matches!(

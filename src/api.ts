@@ -91,7 +91,7 @@ export async function pickDirectory(title: string): Promise<string | null> {
 export function extractArchive(
   path: string,
   dest: string,
-  conflict: "overwrite" | "skip" | "rename",
+  conflict: "overwrite" | "skip" | "rename" | "ask",
   only?: string[],
   password?: string,
 ): Promise<string> {
@@ -102,6 +102,15 @@ export function extractArchive(
     only: only ?? null,
     password: password ?? null,
   });
+}
+
+/** 回答「同名文件」对话框：applyAll 之后同一个任务的后续撞名都按这个来 */
+export function answerConflict(
+  jobId: string,
+  choice: "overwrite" | "skip" | "rename",
+  applyAll: boolean,
+): Promise<boolean> {
+  return invoke<boolean>("answer_conflict", { jobId, choice, applyAll });
 }
 
 export function cancelJob(jobId: string): Promise<boolean> {

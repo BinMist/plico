@@ -24,20 +24,149 @@ use plico_core::{
     ArchiveReader, ExtractOptions, ExtractReport, Format, PlicoError, Progress, Result,
 };
 
-/// 分卷归档的段列表：`a.zip.001`、`a.zip.002`…；不是分卷就返回 `None`。
+/// 分卷归档的段列表，按「第一段 → 最后一段」排好；不是分卷就返回 `None`。
+///
+/// 现在认四种命名：
+/// - `a.zip.001`、`a.zip.002`…（我们自己的切分，7-Zip 也这么叫）
+/// - `a.part1.rar`、`a.part01.rar`（WinRAR 新式分卷）
+/// - `a.z01`、`a.z02`… 加末尾的 `a.zip`（WinRAR / 老 zip 跨卷）
+/// - `a.rar`、`a.r00`、`a.r01`…（老式 RAR 分卷，`.rar` 是第一段）
+///
+/// 打开中间某一段也能认出来：从第一段开始数，数到断档为止。
 fn split_parts(path: &Path) -> Option<Vec<PathBuf>> {
     let name = path.file_name()?.to_string_lossy().to_string();
-    let base = name.strip_suffix(".001")?;
     let parent = path.parent()?;
-    let mut parts = vec![path.to_path_buf()];
-    for index in 2..10_000 {
-        let candidate = parent.join(format!("{base}.{index:03}"));
-        if !candidate.exists() {
-            break;
+    let lower = name.to_ascii_lowercase();
+
+    // 1) xxx.001 起头（打开 .002 也认，从 .001 数起）
+    if lower.len() > 4
+        && lower.as_bytes()[lower.len() - 4] == b'.'
+        && lower[lower.len() - 3..].bytes().all(|b| b.is_ascii_digit())
+    {
+        let base = &name[..name.len() - 4];
+        let mut parts = Vec::new();
+        for index in 1..10_000 {
+            let candidate = parent.join(format!("{base}.{index:03}"));
+            if !candidate.exists() {
+                break;
+            }
+            parts.push(candidate);
         }
-        parts.push(candidate);
+        return (parts.len() > 1).then_some(parts);
     }
-    Some(parts)
+
+    // 2) xxx.partN.rar
+    if lower.ends_with(".rar") {
+        let body = &name[..name.len() - 4];
+        let body_lower = body.to_ascii_lowercase();
+        if let Some(at) = body_lower.rfind(".part") {
+            let digits = &body[at + 5..];
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                let stem = &body[..at];
+                let width = digits.len();
+                let mut parts = Vec::new();
+                for index in 1..10_000 {
+                    let padded = parent.join(format!("{stem}.part{index:0width$}.rar"));
+                    let plain = parent.join(format!("{stem}.part{index}.rar"));
+                    let candidate = if padded.exists() { padded } else { plain };
+                    if !candidate.exists() {
+                        break;
+                    }
+                    parts.push(candidate);
+                }
+                return (parts.len() > 1).then_some(parts);
+            }
+        }
+
+        // 4a) 老式 RAR：a.rar + a.r00 + a.r01…
+        let stem = &name[..name.len() - 4];
+        let first = parent.join(format!("{stem}.r00"));
+        if first.exists() {
+            let mut parts = vec![path.to_path_buf()];
+            for index in 0..10_000 {
+                let candidate = parent.join(format!("{stem}.r{index:02}"));
+                if !candidate.exists() {
+                    break;
+                }
+                parts.push(candidate);
+            }
+            return (parts.len() > 1).then_some(parts);
+        }
+    }
+
+    // 4b) 打开的是 a.r00 之类：补上最前面的 a.rar
+    let bytes = lower.as_bytes();
+    let old_rar_part = lower.len() >= 5
+        && bytes[lower.len() - 4] == b'.'
+        && bytes[lower.len() - 3] == b'r'
+        && bytes[lower.len() - 2].is_ascii_digit()
+        && bytes[lower.len() - 1].is_ascii_digit();
+    if old_rar_part {
+        let stem = &name[..name.len() - 4];
+        let mut parts = Vec::new();
+        let head = parent.join(format!("{stem}.rar"));
+        if head.exists() {
+            parts.push(head);
+        }
+        for index in 0..10_000 {
+            let candidate = parent.join(format!("{stem}.r{index:02}"));
+            if !candidate.exists() {
+                break;
+            }
+            parts.push(candidate);
+        }
+        return (parts.len() > 1).then_some(parts);
+    }
+
+    // 3) 老式跨卷 zip：a.z01 + a.z02 … 最后一段是 a.zip
+    if lower.ends_with(".zip") {
+        let stem = &name[..name.len() - 4];
+        if parent.join(format!("{stem}.z01")).exists() {
+            let mut parts = Vec::new();
+            for index in 1..100 {
+                let candidate = parent.join(format!("{stem}.z{index:02}"));
+                if !candidate.exists() {
+                    break;
+                }
+                parts.push(candidate);
+            }
+            parts.push(path.to_path_buf());
+            return Some(parts);
+        }
+    } else if let Some(stem) = zip_volume_stem(&name) {
+        let mut parts = Vec::new();
+        for index in 1..100 {
+            let candidate = parent.join(format!("{stem}.z{index:02}"));
+            if !candidate.exists() {
+                break;
+            }
+            parts.push(candidate);
+        }
+        let tail = parent.join(format!("{stem}.zip"));
+        if tail.exists() {
+            parts.push(tail);
+        }
+        return (parts.len() > 1).then_some(parts);
+    }
+
+    None
+}
+
+/// `a.zip.z01` / `a.z01` / `a.z07` 都算：返回去掉 `.zNN` 的基名（保留原始大小写）。
+fn zip_volume_stem(name: &str) -> Option<&str> {
+    if name.len() < 5 {
+        return None;
+    }
+    let bytes = name.as_bytes();
+    let tail = &bytes[name.len() - 4..];
+    if tail[0] == b'.'
+        && (tail[1] == b'z' || tail[1] == b'Z')
+        && tail[2].is_ascii_digit()
+        && tail[3].is_ascii_digit()
+    {
+        return Some(&name[..name.len() - 4]);
+    }
+    None
 }
 
 /// 分卷归档在读取前拼回一个连续文件。

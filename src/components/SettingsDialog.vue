@@ -180,6 +180,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
             <option value="rename">{{ t("settings.conflict.rename") }}</option>
             <option value="skip">{{ t("settings.conflict.skip") }}</option>
             <option value="overwrite">{{ t("settings.conflict.overwrite") }}</option>
+            <option value="ask">{{ t("settings.conflict.ask") }}</option>
           </select>
         </div>
 

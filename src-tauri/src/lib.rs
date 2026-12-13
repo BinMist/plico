@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use plico_core::{ArchiveInfo, ConflictPolicy, Entry, ExtractOptions, Progress};
+use plico_core::{ArchiveInfo, ConflictAsk, ConflictPolicy, Entry, ExtractOptions, Progress};
 use tauri::{Emitter, Manager, State};
 
 #[cfg(target_os = "macos")]
@@ -260,6 +260,43 @@ impl JobControl {
 /// 运行中的任务：job_id → 控制块。
 #[derive(Clone, Default)]
 struct Jobs(Arc<Mutex<HashMap<String, Arc<JobControl>>>>);
+
+/// 撞名询问的一次问答：解压线程把 Sender 放进来，前端通过命令把答复塞回去。
+struct ConflictSink {
+    tx: std::sync::mpsc::Sender<(ConflictPolicy, bool)>,
+    rx: Mutex<std::sync::mpsc::Receiver<(ConflictPolicy, bool)>>,
+}
+
+/// 正在等答复的解压任务：jobId → 槽位。
+struct Conflicts(Arc<Mutex<HashMap<String, Arc<ConflictSink>>>>);
+
+impl Default for Conflicts {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(HashMap::new())))
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConflictQuestion {
+    job_id: String,
+    path: String,
+}
+
+/// 前端点了冲突对话框的某个按钮。
+#[tauri::command]
+fn answer_conflict(
+    conflicts: State<'_, Conflicts>,
+    job_id: String,
+    choice: ConflictPolicy,
+    apply_all: bool,
+) -> bool {
+    let sink = conflicts.0.lock().ok().and_then(|map| map.get(&job_id).cloned());
+    match sink {
+        Some(sink) => sink.tx.send((choice, apply_all)).is_ok(),
+        None => false,
+    }
+}
 
 static JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -619,6 +656,7 @@ fn prepare_drag(
         password,
         only: Some(entries.clone()),
         root_remap: None,
+        on_conflict: None,
     };
     plico_formats::extract(Path::new(&path), &options, &mut |_| {}, &|| false)
         .map_err(|err| err.to_string())?;
@@ -693,6 +731,7 @@ fn open_entry_externally(
         password,
         only: Some(vec![entry.clone()]),
         root_remap: None,
+        on_conflict: None,
     };
     plico_formats::extract(
         Path::new(&path),
@@ -929,6 +968,7 @@ fn extract_archive(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     jobs: State<'_, Jobs>,
+    conflicts: State<'_, Conflicts>,
     path: String,
     dest: String,
     conflict: ConflictPolicy,
@@ -945,6 +985,7 @@ fn extract_archive(
 
     let window = window.clone();
     let registry = jobs.0.clone();
+    let conflict_registry = conflicts.0.clone();
     let id = job_id.clone();
     // 线程里要用它写通知（dest 在闭包里被移动过，这里先留一份显示名）
     let notify_name = path.clone();
@@ -970,14 +1011,76 @@ fn extract_archive(
             );
         };
 
-        let options = ExtractOptions {
+        // 撞名问一句：把问题发给前端，原地等答复；期间按取消键就按「跳过」收场
+        let ask_registry = conflict_registry.clone();
+        let ask_id = id.clone();
+        let ask_window = window.clone();
+        let ask_control = control.clone();
+        let sticky = Arc::new(Mutex::new(None::<ConflictPolicy>));
+        let on_conflict: ConflictAsk = Arc::new(move |target: &std::path::Path| {
+            if let Ok(held) = sticky.lock() {
+                if let Some(choice) = *held {
+                    return choice;
+                }
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let sink = Arc::new(ConflictSink {
+                tx,
+                rx: Mutex::new(rx),
+            });
+            if let Ok(mut map) = ask_registry.lock() {
+                map.insert(ask_id.clone(), sink.clone());
+            }
+            let _ = ask_window.emit(
+                "job://conflict",
+                ConflictQuestion {
+                    job_id: ask_id.clone(),
+                    path: target.to_string_lossy().to_string(),
+                },
+            );
+            // 每 200ms 醒一次：取消时要能立刻退出，不能干等满两分钟
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let mut answer = None;
+            while Instant::now() < deadline {
+                if ask_control.should_stop() {
+                    break;
+                }
+                match sink.rx.lock() {
+                    Ok(rx) => match rx.recv_timeout(Duration::from_millis(200)) {
+                        Ok(reply) => {
+                            answer = Some(reply);
+                            break;
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    },
+                    Err(_) => break,
+                }
+            }
+            if let Ok(mut map) = ask_registry.lock() {
+                map.remove(&ask_id);
+            }
+            let (choice, apply_all) = answer.unwrap_or((ConflictPolicy::Rename, false));
+            if apply_all {
+                if let Ok(mut held) = sticky.lock() {
+                    *held = Some(choice);
+                }
+            }
+            choice
+        });
+
+        let mut options = ExtractOptions {
             dest: PathBuf::from(&dest),
             conflict,
             preserve_mode: true,
             password,
             only: only.clone(),
-        root_remap: None,
+            root_remap: None,
+            on_conflict: None,
         };
+        if conflict == ConflictPolicy::Ask {
+            options.on_conflict = Some(on_conflict);
+        }
         let gate = control.clone();
         let should_cancel = move || gate.should_stop();
 
@@ -1233,6 +1336,9 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<BuiltMenu> {
     let open_archive = MenuItemBuilder::with_id("open-archive", "打开…")
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
+    let extract_to = MenuItemBuilder::with_id("extract-to", "解压到…")
+        .accelerator("CmdOrCtrl+Shift+E")
+        .build(app)?;
     let pick_files = MenuItemBuilder::with_id("pick-files", "选择文件以压缩…")
         .accelerator("CmdOrCtrl+Shift+O")
         .build(app)?;
@@ -1259,6 +1365,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<BuiltMenu> {
     let close = PredefinedMenuItem::close_window(app, Some("关闭"))?;
     let file_menu = SubmenuBuilder::new(app, "文件")
         .item(&open_archive)
+        .item(&extract_to)
         .item(&browse)
         .item(&recent)
         .item(&pick_files)
@@ -1336,6 +1443,9 @@ fn on_menu_click(app: &tauri::AppHandle, id: &str) {
         "browse-archive" => {
             let _ = app.emit_to("main", "menu://browse-archive", ());
         }
+        "extract-to" => {
+            let _ = app.emit_to("main", "menu://extract-to", ());
+        }
         "pick-files" => {
             let _ = app.emit_to("main", "menu://pick-files", ());
         }
@@ -1409,6 +1519,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(PendingOpen::default())
         .manage(Jobs::default())
+        .manage(Conflicts::default())
         .manage(ArchiveCache::default())
         .setup(|app| {
             // 顶部菜单整份自建，中文条目（默认那份是英文的 File/Edit/View）
@@ -1460,6 +1571,7 @@ pub fn run() {
             resolve_archive_path,
             cancel_job,
             pause_job,
+            answer_conflict,
             history_list,
             history_clear,
             new_window,

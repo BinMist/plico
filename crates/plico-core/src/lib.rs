@@ -15,7 +15,7 @@ pub use entry::Entry;
 pub use error::{sanitize_entry_path, PlicoError, Result};
 pub use meta::{apply as apply_metadata, DirStamps};
 pub use extract::{
-    resolve_target, unique_path, write_entry_stream, ConflictPolicy, ExtractOptions, ExtractReport,
-    Progress,
+    resolve_target, unique_path, write_entry_stream, ConflictAsk, ConflictPolicy, ExtractOptions,
+    ExtractReport, Progress,
 };
 pub use reader::{ArchiveInfo, ArchiveReader};

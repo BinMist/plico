@@ -155,7 +155,7 @@ impl SevenZReader {
                 return Ok(true);
             }
 
-            let target = match resolve_target(&options.dest, &options.mapped(&name), options.conflict) {
+            let target = match options.target(&name) {
                 Ok(Some(target)) => target,
                 Ok(None) => {
                     report.skipped += 1;
