@@ -20,10 +20,13 @@ import { t } from "../i18n";
 import { LEVEL_PRESETS, usePrefsStore } from "./prefs";
 
 export type TaskKind = "create" | "extract";
-export type TaskStatus = "running" | "done" | "failed" | "cancelled";
+export type TaskStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 
 export interface Task {
+  /** 界面自己的 id：排队时就存在，后端 job 要到真正启动后才有 */
   id: string;
+  /** 后端 jobId，启动后由 `createArchive` / `extractArchive` 返回 */
+  jobId?: string;
   kind: TaskKind;
   status: TaskStatus;
   /** 归档文件名，任务行的主文案 */
@@ -70,6 +73,13 @@ interface ErrorPayload {
   jobId: string;
   message: string;
 }
+
+/**
+ * 排队中的任务：id → 真正去调后端的动作。
+ *
+ * 放在 store 外面，是因为闭包不可响应式，也不需要；队列顺序由 `tasks` 数组维护。
+ */
+const launches = new Map<string, () => Promise<string>>();
 
 const ARCHIVE_EXT = [
   ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst",
@@ -164,7 +174,8 @@ export const useTasksStore = defineStore("tasks", {
       if (bound) return;
       bound = true;
 
-      const find = (id: string) => this.tasks.find((task) => task.id === id);
+      const find = (jobId: string) =>
+        this.tasks.find((task) => (task.jobId ?? task.id) === jobId);
 
       void listen<ProgressPayload>("job://progress", (event) => {
         const task = find(event.payload.jobId);
@@ -182,6 +193,7 @@ export const useTasksStore = defineStore("tasks", {
         const { files, skipped, deleted = 0, outputs = [], parts = 0 } = event.payload;
         if (event.payload.dest) task.dest = event.payload.dest;
         task.status = "done";
+        this.pump();
         task.filesDone = files;
         if (event.payload.bytes) task.bytesDone = event.payload.bytes;
         if (task.kind === "create") {
@@ -211,6 +223,7 @@ export const useTasksStore = defineStore("tasks", {
         if (!task) return;
         task.status = "failed";
         task.error = event.payload.message;
+        this.pump();
         // 加密包：把密码框叫出来，用户填完直接重试
         if (event.payload.message.includes("密码")) {
           this.pendingPassword = {
@@ -238,80 +251,97 @@ export const useTasksStore = defineStore("tasks", {
         // 解析失败就用原名，写的时候后端还会再兜一次
       }
 
-      try {
-        const id = await createArchive(
-          sources,
+      this.enqueue(
+        {
+          kind: "create",
+          name: basename(dest),
           dest,
-          format,
-          LEVEL_PRESETS[prefs.level] ?? 5,
-          {
+          source: sources[0],
+          filesTotal: sources.length,
+        },
+        () =>
+          createArchive(sources, dest, format, LEVEL_PRESETS[prefs.level] ?? 5, {
             // 密码不经过前端：设过「记住密码」由后端从钥匙串取
             split: prefs.splitMb > 0 ? prefs.splitMb * 1024 * 1024 : undefined,
             excludeMac: prefs.excludeMac,
             verify: prefs.verify,
             solid: prefs.solid,
             symlinks: prefs.symlinks,
-          },
-        );
-        this.tasks.unshift({
-          id,
-          kind: "create",
-          status: "running",
-          name: basename(dest),
-          dest,
-          source: sources[0],
-          filesDone: 0,
-          filesTotal: sources.length,
-          bytesDone: 0,
-          bytesTotal: 0,
-          current: "",
-          message: "",
-          error: "",
-          startedAt: Date.now(),
-        });
-        this.trim();
-      } catch (err) {
-        this.notice = t("keka.error.compress", {
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
+          }),
+      );
     },
 
     /** 解压一个包，目标默认是它所在目录（Keka 行为）。 */
     async extract(path: string, password?: string) {
       const prefs = usePrefsStore();
-      try {
-        // 目标目录：默认先建同名文件夹（Keka 的做法），偏好里可以关掉
-        const into = dirname(path);
-        const dest = prefs.extractIntoFolder ? `${into}/${archiveStem(path)}` : into;
-        const id = await extractArchive(
-          path,
-          dest,
-          prefs.conflict,
-          undefined,
-          password,
-        );
-        this.tasks.unshift({
-          id,
-          kind: "extract",
-          status: "running",
-          name: displayName(path),
-          dest,
-          source: path,
-          filesDone: 0,
-          filesTotal: 0,
-          bytesDone: 0,
-          bytesTotal: 0,
-          current: "",
-          message: "",
-          error: "",
-          startedAt: Date.now(),
-        });
-        this.trim();
-      } catch (err) {
-        this.notice = t("keka.error.extract", {
-          error: err instanceof Error ? err.message : String(err),
-        });
+      // 目标目录：默认先建同名文件夹（Keka 的做法），偏好里可以关掉
+      const into = dirname(path);
+      const dest = prefs.extractIntoFolder ? `${into}/${archiveStem(path)}` : into;
+      this.enqueue(
+        { kind: "extract", name: displayName(path), dest, source: path },
+        () => extractArchive(path, dest, prefs.conflict, undefined, password),
+      );
+    },
+
+    /**
+     * 入队：任务先以 `queued` 出现，调度器按并发上限逐个启动。
+     *
+     * 以前是「拖进来就直接调后端」，同时丢十个包就是十个引擎进程抢磁盘；
+     * 现在超出上限的排着，界面上能看见还有几个在等。
+     */
+    enqueue(
+      seed: Pick<Task, "kind" | "name" | "dest" | "source"> & { filesTotal?: number },
+      launch: () => Promise<string>,
+    ) {
+      const id = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+      launches.set(id, launch);
+      this.tasks.unshift({
+        id,
+        kind: seed.kind,
+        status: "queued",
+        name: seed.name,
+        dest: seed.dest,
+        source: seed.source,
+        filesDone: 0,
+        filesTotal: seed.filesTotal ?? 0,
+        bytesDone: 0,
+        bytesTotal: 0,
+        current: "",
+        message: "",
+        error: "",
+        startedAt: 0,
+      });
+      this.trim();
+      this.pump();
+    },
+
+    /** 把队列里的任务补到并发上限。任何任务结束时都要再调一次。 */
+    pump() {
+      const limit = Math.max(1, usePrefsStore().concurrency || 1);
+      let running = this.tasks.filter((task) => task.status === "running").length;
+      while (running < limit) {
+        // tasks 是「新的在前」，所以最早的排队任务在末尾
+        const next = [...this.tasks].reverse().find((task) => task.status === "queued");
+        if (!next) break;
+        const launch = launches.get(next.id);
+        launches.delete(next.id);
+        if (!launch) {
+          this.tasks = this.tasks.filter((task) => task.id !== next.id);
+          continue;
+        }
+        next.status = "running";
+        next.startedAt = Date.now();
+        running += 1;
+        void launch()
+          .then((jobId) => {
+            next.jobId = jobId;
+          })
+          .catch((err) => {
+            // 后端在启动阶段就拒了（路径写不进去之类）：这条任务算失败，接着跑下一个
+            next.status = "failed";
+            next.error = err instanceof Error ? err.message : String(err);
+            this.pump();
+          });
       }
     },
 
@@ -342,15 +372,24 @@ export const useTasksStore = defineStore("tasks", {
     },
 
     async cancel(id: string) {
+      const task = this.tasks.find((item) => item.id === id);
+      if (!task) return;
+      // 还没启动的任务：把排队动作丢掉就行，后端压根不知道有它
+      if (task.status === "queued") {
+        launches.delete(id);
+        task.status = "cancelled";
+        task.message = t("keka.done.cancelled");
+        return;
+      }
       try {
-        await cancelJob(id);
+        await cancelJob(task.jobId ?? id);
       } catch {
         // 任务可能刚好自己结束了，忽略
       }
-      const task = this.tasks.find((item) => item.id === id);
-      if (task && task.status === "running") {
+      if (task.status === "running") {
         task.status = "cancelled";
         task.message = t("keka.done.cancelled");
+        this.pump();
       }
     },
 
@@ -366,10 +405,14 @@ export const useTasksStore = defineStore("tasks", {
     },
 
     clearFinished() {
-      this.tasks = this.tasks.filter((task) => task.status === "running");
+      // 排队的也是「没跑完」，一并留下
+      this.tasks = this.tasks.filter(
+        (task) => task.status === "running" || task.status === "queued",
+      );
     },
 
     remove(id: string) {
+      launches.delete(id);
       this.tasks = this.tasks.filter((task) => task.id !== id);
     },
 

@@ -68,6 +68,7 @@ function titleOf(task: Task): string {
 }
 
 function subOf(task: Task): string {
+  if (task.status === "queued") return t("keka.task.queued");
   if (task.status === "failed") return task.error;
   if (task.status === "cancelled") return t("keka.done.cancelled");
   if (task.status === "done") return task.message;
@@ -145,7 +146,7 @@ function onTaskClick(task: Task) {
           <div class="task-row">
             <span class="task-title">{{ titleOf(task) }}</span>
             <button
-              v-if="task.status === 'running'"
+              v-if="task.status === 'running' || task.status === 'queued'"
               type="button"
               class="task-stop"
               :title="t('keka.task.cancel')"

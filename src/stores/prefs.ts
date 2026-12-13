@@ -35,6 +35,8 @@ export interface Prefs {
   symlinks: SymlinkPolicy;
   /** 分卷 MB，0 不分卷 */
   splitMb: number;
+  /** 同时跑的任务数上限（1–4），超出的排队 */
+  concurrency: number;
   /** 压缩密码是否记在钥匙串里（明文不写进 prefs.json） */
   rememberPassword: boolean;
 }
@@ -55,6 +57,7 @@ export const DEFAULT_PREFS: Prefs = {
   solid: false,
   symlinks: "skip",
   splitMb: 0,
+  concurrency: 2,
   rememberPassword: false,
 };
 
@@ -111,6 +114,7 @@ export const usePrefsStore = defineStore("prefs", {
         solid: this.solid,
         symlinks: this.symlinks,
         splitMb: this.splitMb,
+        concurrency: this.concurrency,
         rememberPassword: this.rememberPassword,
       };
     },

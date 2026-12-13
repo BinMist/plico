@@ -586,3 +586,22 @@ P7b 留下的第二个尾巴。之前把 `src/stores` 里的文件一条条勾�
 - 顺手修了前缀比较的边界问题：目录前缀不带尾斜杠，`startsWith("src")` 会把 `src2.txt` 也算成已选。`pickState` 与 `isPicked` 都改成 `path === prefix || path.startsWith(prefix + "/")`。
 
 验证：清空选择后逐条勾 `prefs.ts / tasks.ts / update.ts`，勾到第三条时 `stores` 变成勾满、底栏从「已选 3 项」变成「已选 1 项」（即 `src/stores` 这一个前缀）。
+
+## P10 GBK 条目名、任务并发上限（2026-12-13）
+
+两件都是「跟别的工具对比时最扎眼」的差：
+
+- **GBK 条目名**：Windows 上的中文压缩工具很常见地直接把 GBK 字节写进 zip、不置 UTF-8 标志位，以前 `zip` crate 的 `name()` 走 CP437 兜底，中文名全是问号或乱码，列表里认不出、按名字精确取单条也匹配不上。现在 `zip_reader.rs` 统一用 `name_raw()` 自己解码：先当 UTF-8，失败再按 GBK（`encoding_rs::GBK`，GB18030 解码器）解一次，仍失败才落到替换字符。列表、解压、按名匹配三处共用 `decode_name`，不会出现「列表里是中文、解压出来是乱码」。
+  - 依赖只加 `encoding_rs`（无 C 依赖，体积几十 KB）。
+  - 测试 `tests/p10.rs` 手工拼一个 store 方式的最小 zip（本地头 + 中央目录 + EOCD，自己算 CRC32），条目名用 GBK 字节且不置 UTF-8 位：断言列表能读出 `文档/说明.txt`、`数据.bin`、`plain/ascii.txt`，整包解压后路径和内容都对，`only = ["文档/说明.txt"]` 能精确命中。
+- **任务并发上限**：以前 `compress()` / `extract()` 拿到路径就直接 `invoke`，同时丢十个包就是十个引擎进程一起抢磁盘。现在任务先进队列（`status: "queued"`，行里显示「等待中…」，可取消），`pump()` 按偏好里的「同时进行的任务」（1–4，默认 2）逐个启动；任何任务 done / failed / cancelled 后再 pump 一次接着补位。
+  - 任务 id 与后端 jobId 解耦：排队时只有本地 id，真启动后拿到 jobId 记在 `task.jobId`，事件侧按 `jobId ?? id` 找任务。
+  - 队列顺序按入队先后（`tasks` 数组是新的在前，所以取末尾那个 queued），先来的先跑。
+  - 取消排队中的任务只丢闭包，不必惊动后端；`clearFinished` 只清已结束的，排队的留下。
+- **顺手修**：0 字节文件不产生数据块回调，全是空文件的包（脚本生成的目录树很常见）进度条一直停在 0%。`zip_reader` 每收一个条目补报一次进度，现在能看到 `2% · file_00990.txt`。
+
+**验证**：
+
+- `cargo test --workspace` 全绿（新增 `p10.rs` 2 项），`npm run build`（vue-tsc）通过，`.app` 重打包。
+- GBK：`python3` 手拼 `/tmp/gbk.zip`（3 条，前两条中文名用 GBK 字节），`unzip -l` 显示乱码，Plico 浏览窗正常显示「说明.txt / 数据.bin / ascii.txt」。
+- 并发：偏好设 1，连开 `q1/q2/q3.zip`（各 5 万条目）→ q1 显示 `2% · file_00990.txt`，q2/q3 显示「等待中…」；q1 结束后 q2 自动接上。

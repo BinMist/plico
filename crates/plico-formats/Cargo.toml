@@ -18,3 +18,5 @@ xz2 = "0.1.7"
 zstd = "0.14.5"
 # zip 存的是"本地墙钟"，换算成 UTC 得问一句系统时区偏移
 libc = "0.2"
+# 老 zip 用 GBK 存条目名，解码需要码表（encoding_rs 带 GB18030 解码器）
+encoding_rs = "0.8"

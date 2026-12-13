@@ -78,11 +78,8 @@ impl ZipReader {
             let file = archive
                 .by_index_raw(idx)
                 .map_err(|e| PlicoError::Corrupt(e.to_string()))?;
-            let name = file
-                .name()
-                .map_err(|e| PlicoError::Corrupt(e.to_string()))?;
             entries.push(Entry {
-                path: normalize_name(&name),
+                path: normalize_name(&decode_name(file.name_raw())),
                 size: file.size(),
                 compressed: file.compressed_size(),
                 mtime: file.last_modified().and_then(msdos_to_unix),
@@ -136,11 +133,7 @@ impl ZipReader {
                 zip::result::ZipError::InvalidPassword => PlicoError::BadPassword,
                 other => PlicoError::Corrupt(other.to_string()),
             })?;
-            let name = entry
-                .name()
-                .map_err(|e| PlicoError::Corrupt(e.to_string()))?
-                .to_string();
-            let normalized = normalize_name(&name);
+            let normalized = normalize_name(&decode_name(entry.name_raw()));
 
             if normalized.is_empty() {
                 continue;
@@ -192,6 +185,15 @@ impl ZipReader {
 
             report.files += 1;
             let _ = written;
+            // 空文件没有数据块，上面的回调一次都不会进；每收一个条目补报一次，
+            // 否则全是 0 字节的包（脚本生成的目录树很常见）进度条会一直停在 0%
+            on_progress(Progress {
+                files_done: report.files,
+                files_total,
+                bytes_done: report.bytes,
+                bytes_total,
+                current: normalized,
+            });
         }
 
         Ok(report)
@@ -233,7 +235,7 @@ impl ZipReader {
             if entry.is_dir() {
                 continue;
             }
-            let name = entry.name().unwrap_or_default().to_string();
+            let name = decode_name(entry.name_raw());
             let mut buf = vec![0u8; 64 * 1024];
             loop {
                 if should_cancel() {
@@ -292,10 +294,7 @@ impl ArchiveReader for ZipReader {
                 zip::result::ZipError::InvalidPassword => PlicoError::BadPassword,
                 other => PlicoError::Corrupt(other.to_string()),
             })?;
-            let name = entry
-                .name()
-                .map_err(|e| PlicoError::Corrupt(e.to_string()))?;
-            if normalize_name(&name) != target || entry.is_dir() {
+            if normalize_name(&decode_name(entry.name_raw())) != target || entry.is_dir() {
                 continue;
             }
             let mut buf = Vec::new();
@@ -313,6 +312,22 @@ impl ArchiveReader for ZipReader {
             return Ok(buf);
         }
         Err(PlicoError::EntryNotFound(path.to_string()))
+    }
+}
+
+/// 条目名解码。
+///
+/// zip 规范说名字是"UTF-8 或 CP437"，但 Windows 上的中文压缩工具历来往里塞 GBK：
+/// 带 UTF-8 标志位时 `name_raw()` 本身就是合法 UTF-8，直接取；解不出来就按 GBK
+/// （GB18030 超集）试一次，仍失败再由 `decode` 的替换字符兜底——宁可显示乱码，
+/// 也不该整包打不开。
+fn decode_name(raw: &[u8]) -> String {
+    match std::str::from_utf8(raw) {
+        Ok(text) => text.to_string(),
+        Err(_) => {
+            let (text, _, _) = encoding_rs::GBK.decode(raw);
+            text.into_owned()
+        }
     }
 }
 

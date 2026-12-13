@@ -39,6 +39,8 @@ pub struct Prefs {
     pub symlinks: String,
     /// 分卷大小（MB），0 表示不分卷
     pub split_mb: u32,
+    /// 同时进行的任务数上限（1–4）。超出的任务在界面里排队等前面跑完
+    pub concurrency: u32,
     /// 是否把压缩密码记在钥匙串里（明文不再写本文件）
     pub remember_password: bool,
     /// 旧版本留下的明文字段：只在读盘时用来迁移到钥匙串，写盘时不再输出
@@ -63,6 +65,7 @@ impl Default for Prefs {
             solid: false,
             symlinks: "skip".to_string(),
             split_mb: 0,
+            concurrency: 2,
             remember_password: false,
             legacy_password: String::new(),
         }
@@ -101,6 +104,8 @@ impl Prefs {
         }
         // 分卷上限 10 GB，再大就不是"分卷"了
         self.split_mb = self.split_mb.min(10 * 1024);
+        // 并发 1–4：0 或手写的怪值都收回 1，别让界面出现"永远不开始"的队列
+        self.concurrency = self.concurrency.clamp(1, 4);
         self
     }
 }

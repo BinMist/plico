@@ -49,6 +49,11 @@ function setSplit(value: string) {
   void prefs.patch({ splitMb: Number.isFinite(mb) ? Math.max(0, Math.min(10240, Math.round(mb))) : 0 });
 }
 
+function setConcurrency(value: string) {
+  const n = Number(value);
+  void prefs.patch({ concurrency: Number.isFinite(n) ? Math.max(1, Math.min(4, Math.round(n))) : 1 });
+}
+
 function setSymlinks(value: string) {
   void prefs.patch({ symlinks: value as SymlinkPolicy });
 }
@@ -250,6 +255,18 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
             <span class="unit">MB</span>
           </span>
         </div>
+
+        <div class="pref-row">
+          <span class="pref-label">{{ t("settings.concurrency") }}</span>
+          <select
+            class="popup"
+            :value="prefs.concurrency"
+            @change="setConcurrency(($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="n in 4" :key="n" :value="n">{{ t("settings.concurrency.n", { n }) }}</option>
+          </select>
+        </div>
+        <p class="col-tip pref-hint">{{ t("settings.concurrency.tip") }}</p>
 
         <label class="pref-row">
           <span class="pref-label">{{ t("settings.solid") }}</span>
