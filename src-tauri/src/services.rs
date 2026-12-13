@@ -312,6 +312,7 @@ fn create_one(path: &Path) -> Result<PathBuf, String> {
         level: 6,
         preserve_mode: true,
         solid: false,
+        header_encryption: false,
         symlinks: plico_formats::SymlinkPolicy::Skip,
         password: None,
         split: None,

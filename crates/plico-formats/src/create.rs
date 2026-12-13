@@ -131,8 +131,10 @@ pub struct CreateOptions {
     /// 符号链接策略，见 [`SymlinkPolicy`]
     pub symlinks: SymlinkPolicy,
     pub preserve_mode: bool,
-    /// 只对 zip 生效：AES-256 加密条目（`aes-crypto`）。
+    /// zip 走 AES-256 条目加密，7z 走 AES-256 内容加密。
     pub password: Option<String>,
+    /// 只对 7z 生效：连文件名一起加密（`-mhe=on`）。没有密码时无意义，会被忽略。
+    pub header_encryption: bool,
     /// 分卷大小（字节）。`None` 或 0 表示不分割。
     ///
     /// 写完再切：产物是 `a.zip.001`、`a.zip.002`…，原归档不保留。
@@ -157,6 +159,7 @@ impl Default for CreateOptions {
             symlinks: SymlinkPolicy::Skip,
             preserve_mode: true,
             password: None,
+            header_encryption: false,
             split: None,
             exclude_mac: true,
             delete_source: false,

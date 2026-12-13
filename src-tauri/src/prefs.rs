@@ -35,6 +35,8 @@ pub struct Prefs {
     pub level: u32,
     /// 7z 固实压缩（`-ms=on`）。默认关：关着走内置 writer，开着走 7-Zip 组件
     pub solid: bool,
+    /// 7z 连文件名一起加密（`-mhe=on`），只在设了密码时有效
+    pub encrypt_header: bool,
     /// 符号链接：`skip` 不写入 / `store` 保留链接（仅 7z）/ `follow` 跟随目标
     pub symlinks: String,
     /// 分卷大小（MB），0 表示不分卷
@@ -63,6 +65,7 @@ impl Default for Prefs {
             extract_into_folder: true,
             level: 2,
             solid: false,
+            encrypt_header: false,
             symlinks: "skip".to_string(),
             split_mb: 0,
             concurrency: 2,

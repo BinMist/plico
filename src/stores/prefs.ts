@@ -31,6 +31,8 @@ export interface Prefs {
   level: number;
   /** 7z 固实压缩（-ms=on） */
   solid: boolean;
+  /** 7z 连文件名一起加密（-mhe=on），要配合密码 */
+  encryptHeader: boolean;
   /** 符号链接：skip 跳过 / store 保留链接（仅 7z）/ follow 跟随目标 */
   symlinks: SymlinkPolicy;
   /** 分卷 MB，0 不分卷 */
@@ -55,6 +57,7 @@ export const DEFAULT_PREFS: Prefs = {
   extractIntoFolder: true,
   level: 2,
   solid: false,
+  encryptHeader: false,
   symlinks: "skip",
   splitMb: 0,
   concurrency: 2,
@@ -112,6 +115,7 @@ export const usePrefsStore = defineStore("prefs", {
         showPathHint: this.showPathHint,
         level: this.level,
         solid: this.solid,
+        encryptHeader: this.encryptHeader,
         symlinks: this.symlinks,
         splitMb: this.splitMb,
         concurrency: this.concurrency,

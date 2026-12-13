@@ -226,9 +226,40 @@ fn view_indices(
     indices
 }
 
-/// 运行中的解压任务：job_id → 取消标志。
+/// 一个任务的控制块：取消 + 暂停。
+///
+/// 暂停不是真的挂起线程，而是让 `should_cancel` 这个每一条目都会问一次的回调
+/// 在原地睡到恢复——引擎那侧完全不用改，代价是暂停点落在条目/块边界上。
+struct JobControl {
+    cancel: AtomicBool,
+    paused: AtomicBool,
+}
+
+impl JobControl {
+    fn new() -> Self {
+        Self {
+            cancel: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+        }
+    }
+
+    /// 供库里的 `should_cancel` 用：暂停时原地等着，取消时立刻返回 true。
+    fn should_stop(&self) -> bool {
+        loop {
+            if self.cancel.load(Ordering::Relaxed) {
+                return true;
+            }
+            if !self.paused.load(Ordering::Relaxed) {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+    }
+}
+
+/// 运行中的任务：job_id → 控制块。
 #[derive(Clone, Default)]
-struct Jobs(Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>);
+struct Jobs(Arc<Mutex<HashMap<String, Arc<JobControl>>>>);
 
 static JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -685,6 +716,41 @@ fn open_entry_externally(
     Ok(())
 }
 
+/// 任务跑完、而窗口不在前面时发一条系统通知。
+///
+/// 大包解到一半去干别的，回来才发现早就好了——这条只是把结果递到通知中心，
+/// 窗口在前台就不打扰。
+fn notify_finished(window: &tauri::WebviewWindow, kind: &str, name: &str, files: usize) {
+    use tauri_plugin_notification::NotificationExt;
+
+    if window.is_focused().unwrap_or(false) {
+        return;
+    }
+    let app = window.app_handle().clone();
+    let zh = prefs::locale(&app) == "zh";
+    let short = std::path::Path::new(name)
+        .file_name()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_else(|| name.to_string());
+    let body = if kind == "create" {
+        if zh {
+            format!("已创建 {short}")
+        } else {
+            format!("Created {short}")
+        }
+    } else if zh {
+        format!("已解压 {short}（{files} 个文件）")
+    } else {
+        format!("Extracted {short} ({files} files)")
+    };
+    let _ = app
+        .notification()
+        .builder()
+        .title("Plico")
+        .body(body)
+        .show();
+}
+
 #[tauri::command]
 fn create_archive(
     app: tauri::AppHandle,
@@ -696,6 +762,8 @@ fn create_archive(
     level: u32,
     // 7z 固实压缩（-ms=on）
     solid: Option<bool>,
+    // 7z 连文件名一起加密（-mhe=on）
+    header_encryption: Option<bool>,
     // 符号链接：skip / store（仅 7z）/ follow
     symlinks: Option<String>,
     password: Option<String>,
@@ -730,9 +798,9 @@ fn create_archive(
     }
 
     let job_id = next_job_id();
-    let token = Arc::new(AtomicBool::new(false));
+    let control = Arc::new(JobControl::new());
     if let Ok(mut map) = jobs.0.lock() {
-        map.insert(job_id.clone(), token.clone());
+        map.insert(job_id.clone(), control.clone());
     }
 
     let window = window.clone();
@@ -782,6 +850,9 @@ fn create_archive(
             symlinks,
             preserve_mode: true,
             password,
+            // 只有 7z 有文件名加密；别的格式开了也没意义，直接丢掉
+            header_encryption: output_format == plico_formats::OutputFormat::SevenZ
+                && header_encryption.unwrap_or(false),
             split: split.filter(|size| *size > 0),
             exclude_mac: exclude_mac.unwrap_or(true),
             delete_source: delete_source.unwrap_or(false),
@@ -789,8 +860,8 @@ fn create_archive(
             verify: verify.unwrap_or(false),
         };
         let paths: Vec<PathBuf> = sources.iter().map(PathBuf::from).collect();
-        let cancel_token = token.clone();
-        let should_cancel = move || cancel_token.load(Ordering::Relaxed);
+        let gate = control.clone();
+        let should_cancel = move || gate.should_stop();
 
         let result = plico_formats::create(
             Path::new(&dest),
@@ -829,6 +900,7 @@ fn create_archive(
                         deleted: report.deleted,
                     },
                 );
+                notify_finished(&window, "create", &report.dest.to_string_lossy(), report.files);
             }
             Err(err) => {
                 let _ = window.emit(
@@ -863,15 +935,17 @@ fn extract_archive(
     password: Option<String>,
 ) -> Result<String, String> {
     let job_id = next_job_id();
-    let token = Arc::new(AtomicBool::new(false));
+    let control = Arc::new(JobControl::new());
 
     if let Ok(mut map) = jobs.0.lock() {
-        map.insert(job_id.clone(), token.clone());
+        map.insert(job_id.clone(), control.clone());
     }
 
     let window = window.clone();
     let registry = jobs.0.clone();
     let id = job_id.clone();
+    // 线程里要用它写通知（dest 在闭包里被移动过，这里先留一份显示名）
+    let notify_name = path.clone();
     std::thread::spawn(move || {
         let mut last = Instant::now();
         let mut on_progress = |p: Progress| {
@@ -901,8 +975,8 @@ fn extract_archive(
             password,
             only: only.clone(),
         };
-        let cancel_token = token.clone();
-        let should_cancel = move || cancel_token.load(Ordering::Relaxed);
+        let gate = control.clone();
+        let should_cancel = move || gate.should_stop();
 
         let result = plico_formats::extract(Path::new(&path), &options, &mut on_progress, &should_cancel);
 
@@ -933,6 +1007,7 @@ fn extract_archive(
                         deleted: 0,
                     },
                 );
+                notify_finished(&window, "extract", &notify_name, report.files);
             }
             Err(err) => {
                 let _ = window.emit(
@@ -1055,11 +1130,25 @@ fn new_window(
         .map_err(|error| format!("打开新窗口失败：{error}"))
 }
 
+/// 暂停 / 恢复一个任务。返回 false 表示后端已经没有这个 job（刚跑完）。
+#[tauri::command]
+fn pause_job(jobs: State<'_, Jobs>, job_id: String, paused: bool) -> bool {
+    if let Ok(map) = jobs.0.lock() {
+        if let Some(control) = map.get(&job_id) {
+            control.paused.store(paused, Ordering::Relaxed);
+            return true;
+        }
+    }
+    false
+}
+
 #[tauri::command]
 fn cancel_job(jobs: State<'_, Jobs>, job_id: String) -> bool {
     if let Ok(map) = jobs.0.lock() {
-        if let Some(token) = map.get(&job_id) {
-            token.store(true, Ordering::Relaxed);
+        if let Some(control) = map.get(&job_id) {
+            // 取消顺手把暂停解掉，否则卡在暂停里永远收不到取消
+            control.paused.store(false, Ordering::Relaxed);
+            control.cancel.store(true, Ordering::Relaxed);
             return true;
         }
     }
@@ -1314,6 +1403,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(PendingOpen::default())
         .manage(Jobs::default())
         .manage(ArchiveCache::default())
@@ -1366,6 +1456,7 @@ pub fn run() {
             create_archive,
             resolve_archive_path,
             cancel_job,
+            pause_job,
             history_list,
             history_clear,
             new_window,

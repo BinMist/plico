@@ -69,6 +69,7 @@ function titleOf(task: Task): string {
 
 function subOf(task: Task): string {
   if (task.status === "queued") return t("keka.task.queued");
+  if (task.status === "paused") return t("keka.task.paused");
   if (task.status === "failed") return task.error;
   if (task.status === "cancelled") return t("keka.done.cancelled");
   if (task.status === "done") return task.message;
@@ -146,7 +147,22 @@ function onTaskClick(task: Task) {
           <div class="task-row">
             <span class="task-title">{{ titleOf(task) }}</span>
             <button
-              v-if="task.status === 'running' || task.status === 'queued'"
+              v-if="task.status === 'running' || task.status === 'paused'"
+              type="button"
+              class="task-pause"
+              :title="t(task.status === 'paused' ? 'keka.task.resume' : 'keka.task.pause')"
+              @click.stop="tasks.pause(task.id)"
+            >
+              <svg v-if="task.status === 'paused'" width="13" height="13" viewBox="0 0 13 13" aria-hidden="true">
+                <path d="M4.2 3.2l5 3.3-5 3.3z" fill="currentColor" />
+              </svg>
+              <svg v-else width="13" height="13" viewBox="0 0 13 13" aria-hidden="true">
+                <rect x="3.6" y="3.4" width="1.8" height="6.2" rx="0.6" fill="currentColor" />
+                <rect x="7.6" y="3.4" width="1.8" height="6.2" rx="0.6" fill="currentColor" />
+              </svg>
+            </button>
+            <button
+              v-if="task.status === 'running' || task.status === 'queued' || task.status === 'paused'"
               type="button"
               class="task-stop"
               :title="t('keka.task.cancel')"
@@ -160,7 +176,7 @@ function onTaskClick(task: Task) {
             <span v-else-if="task.status === 'done'" class="task-check">✓</span>
           </div>
 
-          <div v-if="task.status === 'running'" class="task-bar">
+          <div v-if="task.status === 'running' || task.status === 'paused'" class="task-bar">
             <i :style="{ width: `${percent(task)}%` }" />
           </div>
 
@@ -350,6 +366,7 @@ function onTaskClick(task: Task) {
   color: rgba(255, 255, 255, 0.94);
 }
 
+.task-pause,
 .task-stop,
 .gear {
   display: inline-flex;
@@ -362,6 +379,7 @@ function onTaskClick(task: Task) {
   padding: 0;
 }
 
+.task-pause:hover,
 .task-stop:hover { color: rgba(255, 255, 255, 0.8); }
 .task-check { color: #32d74b; font-size: 11px; }
 

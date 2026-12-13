@@ -605,3 +605,24 @@ P7b 留下的第二个尾巴。之前把 `src/stores` 里的文件一条条勾�
 - `cargo test --workspace` 全绿（新增 `p10.rs` 2 项），`npm run build`（vue-tsc）通过，`.app` 重打包。
 - GBK：`python3` 手拼 `/tmp/gbk.zip`（3 条，前两条中文名用 GBK 字节），`unzip -l` 显示乱码，Plico 浏览窗正常显示「说明.txt / 数据.bin / ascii.txt」。
 - 并发：偏好设 1，连开 `q1/q2/q3.zip`（各 5 万条目）→ q1 显示 `2% · file_00990.txt`，q2/q3 显示「等待中…」；q1 结束后 q2 自动接上。
+
+## P11 加密文件名、任务暂停、系统通知（2026-12-13）
+
+上一轮遗留的三个「要不要做」的问题，这轮直接落地了两件、定了一件：
+
+- **7z 加密文件名（`-mhe=on` 写入）**：以前这里是硬编码 `-mhe=off`，注释写着「sevenz-rust 解不了加密头」。实际写一遍读一遍——`open_with_password` 能正常列出条目、解出内容，错密码也会明确报错，那条注释是过时的假设。现在 `CreateOptions.header_encryption` 打开就传 `-mhe=on`（没有密码时忽略），设置面板多一个「加密文件名（7z）」开关，CLI 加 `--encrypt-header`。
+  - 顺带补了 `plic l -p <密码>`：加密头的包不给密码连条目名都读不出来，列表命令没密码入口等于没法用。
+  - 测试 `tests/p11.rs`：写一个 `-mhe=on` 的包 → 无密码打开 `entries()` 必须为空且 `header_encrypted` 为真 → 带密码能列出 `a.txt`/`b.txt` 并逐字节解出 → 错密码必须 `Err`。
+- **任务暂停**：后端 `Jobs` 从 `Arc<AtomicBool>` 换成 `JobControl { cancel, paused }`，`should_cancel` 回调在暂停时原地 40ms 轮询等恢复——引擎侧一行不改，停点落在条目/块边界上。取消会顺手解掉暂停，否则卡在暂停里永远收不到取消。
+  - 前端 `TaskStatus` 多一个 `paused`，任务行右侧多一颗 ⏸ / ▶，暂停时进度条保留、副标题写「已暂停 · 手头这一条写完就停住」；暂停中的任务仍占并发名额，恢复后重新 `pump()`。
+- **系统通知**：接入 `tauri-plugin-notification`，任务跑完且窗口不在前台时发一条（「已创建 x.zip」/「已解压 x.zip（N 个文件）」），前台就不打扰。首次触发会走 macOS 的授权提示。
+- **两个明确不做的**（这轮只给结论，不写代码）：
+  - **RAR 写入**：RAR 的压缩编码是 RARLAB 私有的，开源的 `7zz` 只能解不能压；要写得随包分发 RARLAB 的 `rar` 命令行（许可不允许随商业应用再分发）。所以 Plico 的定位仍是「RAR 只读」。Keka 能做 RAR 写入也是因为它调的是用户自己装的 `rar`。
+  - **QuickLook 插件**：需要单独一个 `.appex` 扩展 target（Xcode 工程 + 扩展签名 + 系统注册），不是加个 Rust 模块能解决的；按现在的 ad-hoc 签名分发方式，装进去也不会被 QuickLook 认。放到有 Developer ID 之后再做。
+
+**验证**：
+
+- `cargo test --workspace` 全绿（新增 `p11.rs` 1 项，`p2.rs` 的 `CreateOptions` 初始化补字段），`npm run build`（vue-tsc）通过，`.app` 重打包。
+- 加密头：设置里勾「加密文件名（7z）」+ 钥匙串已存密码，拖 `/tmp/mhesrc2` 压缩 → `7zz l -p"" /tmp/mhesrc2.7z` 报错（无密码读不到），`7zz l -slt -pplico-123` 显示 `Method = LZMA2:18 7zAES` 且条目齐全，`plic l -pplico-123` 能列出 5 条，不带密码 0 条。
+- 暂停：5 万条目的包开跑，点 ⏸ 后文件数停在 21434 不动、副标题变「已暂停」，点 ▶ 后继续增长；点 ✕ 能正常取消。
+- 通知：任务完成时窗口不在前台，系统弹出「Plico 通知」授权（截图见会话），允许后即是横幅。

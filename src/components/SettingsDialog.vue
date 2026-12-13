@@ -116,6 +116,7 @@ function toggle(
     | "revealAfterExtract"
     | "extractIntoFolder"
     | "excludeMac"
+    | "encryptHeader"
     | "verify"
     | "solid",
   value: boolean,
@@ -278,6 +279,17 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
           />
         </label>
         <p class="col-tip pref-hint">{{ t("settings.solid.tip") }}</p>
+
+        <label class="pref-row">
+          <span class="pref-label">{{ t("settings.encryptHeader") }}</span>
+          <input
+            class="check"
+            type="checkbox"
+            :checked="prefs.encryptHeader"
+            @change="toggle('encryptHeader', ($event.target as HTMLInputElement).checked)"
+          />
+        </label>
+        <p class="col-tip pref-hint">{{ t("settings.encryptHeader.tip") }}</p>
 
         <div class="pref-row">
           <span class="pref-label">{{ t("settings.symlinks") }}</span>

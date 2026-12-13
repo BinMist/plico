@@ -119,6 +119,7 @@ fn compress(params: &HashMap<String, String>, zh: bool) -> Result<String, String
         level: 6,
         preserve_mode: true,
         solid: false,
+        header_encryption: false,
         symlinks: plico_formats::SymlinkPolicy::Skip,
         password: None,
         split: None,

@@ -105,8 +105,8 @@ pub fn write_with_7zz(
         command.arg("-snl");
     }
     if password.is_some() {
-        // 只加密内容，不加密文件名：sevenz-rust 解不了加密头（会报 UnsupportedCompressionMethod）
-        command.arg("-mhe=off");
+        // 头部加密是可选项：开了连文件名都要密码才能看
+        command.arg(if options.header_encryption { "-mhe=on" } else { "-mhe=off" });
         // `-p` 不带值，让 7zz 从 stdin 读，避免密码出现在 ps 里
         command.arg("-p");
     }

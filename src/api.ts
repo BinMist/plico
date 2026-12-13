@@ -107,6 +107,11 @@ export function extractArchive(
 export function cancelJob(jobId: string): Promise<boolean> {
   return invoke<boolean>("cancel_job", { jobId });
 }
+/** 暂停 / 恢复一个任务 */
+export function pauseJob(jobId: string, paused: boolean): Promise<boolean> {
+  return invoke<boolean>("pause_job", { jobId, paused });
+}
+
 /** 多选文件，用于「压缩」面板添加源。 */
 export async function pickFiles(title = "选择要压缩的文件"): Promise<string[]> {
   const selected = await open({ multiple: true, directory: false, title });
@@ -154,6 +159,8 @@ export interface CreateOptions {
   verify?: boolean;
   /** 7z 固实压缩（-ms=on） */
   solid?: boolean;
+  /** 7z 连文件名一起加密（-mhe=on），需要密码 */
+  headerEncryption?: boolean;
   /** 符号链接：skip 跳过（默认）/ store 保留链接（仅 7z）/ follow 跟随目标 */
   symlinks?: "skip" | "store" | "follow";
 }
@@ -171,6 +178,7 @@ export function createArchive(
     format,
     level,
     solid: options.solid,
+    headerEncryption: options.headerEncryption,
     symlinks: options.symlinks,
     password: options.password,
     split: options.split,

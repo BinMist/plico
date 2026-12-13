@@ -10,6 +10,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   cancelJob,
   createArchive,
+  pauseJob,
   extractArchive,
   resolveArchivePath,
   revealInFinder,
@@ -20,7 +21,7 @@ import { t } from "../i18n";
 import { LEVEL_PRESETS, usePrefsStore } from "./prefs";
 
 export type TaskKind = "create" | "extract";
-export type TaskStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+export type TaskStatus = "queued" | "running" | "paused" | "done" | "failed" | "cancelled";
 
 export interface Task {
   /** 界面自己的 id：排队时就存在，后端 job 要到真正启动后才有 */
@@ -162,10 +163,14 @@ export const useTasksStore = defineStore("tasks", {
 
   getters: {
     running(): Task[] {
-      return this.tasks.filter((task) => task.status === "running");
+      return this.tasks.filter(
+        (task) => task.status === "running" || task.status === "paused",
+      );
     },
     anyRunning(): boolean {
-      return this.tasks.some((task) => task.status === "running");
+      return this.tasks.some(
+        (task) => task.status === "running" || task.status === "paused",
+      );
     },
   },
 
@@ -266,6 +271,8 @@ export const useTasksStore = defineStore("tasks", {
             excludeMac: prefs.excludeMac,
             verify: prefs.verify,
             solid: prefs.solid,
+            // 文件名加密只在 7z 且真的设了密码时才有意义
+            headerEncryption: prefs.encryptHeader && format === "7z",
             symlinks: prefs.symlinks,
           }),
       );
@@ -318,7 +325,10 @@ export const useTasksStore = defineStore("tasks", {
     /** 把队列里的任务补到并发上限。任何任务结束时都要再调一次。 */
     pump() {
       const limit = Math.max(1, usePrefsStore().concurrency || 1);
-      let running = this.tasks.filter((task) => task.status === "running").length;
+      // 暂停中的任务仍然占着引擎和磁盘，同样计入并发
+      let running = this.tasks.filter(
+        (task) => task.status === "running" || task.status === "paused",
+      ).length;
       while (running < limit) {
         // tasks 是「新的在前」，所以最早的排队任务在末尾
         const next = [...this.tasks].reverse().find((task) => task.status === "queued");
@@ -353,6 +363,24 @@ export const useTasksStore = defineStore("tasks", {
       // 一次拖进多个包，按 Keka 的做法每个都解出来
       for (const archive of archives) await this.extract(archive);
       if (plain.length) await this.compress(plain);
+    },
+
+    /**
+     * 暂停 / 恢复。真正的停点在引擎的条目边界上，所以按钮点下去会先显示「已暂停」，
+     * 手头这一条写完才真的停住。
+     */
+    async pause(id: string) {
+      const task = this.tasks.find((item) => item.id === id);
+      if (!task || (task.status !== "running" && task.status !== "paused")) return;
+      const next = task.status !== "paused";
+      try {
+        await pauseJob(task.jobId ?? task.id, next);
+      } catch {
+        return;
+      }
+      task.status = next ? "paused" : "running";
+      // 恢复后可能又腾出位置（并发上限）
+      if (!next) this.pump();
     },
 
     /** 用户填了密码：所有因密码失败的任务都重来一遍。 */

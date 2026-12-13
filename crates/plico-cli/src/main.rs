@@ -92,6 +92,9 @@ enum Command {
         /// 7z 固实压缩（-ms=on），产物更小、压缩更慢
         #[arg(long)]
         solid: bool,
+        /// 7z 连文件名一起加密（-mhe=on），需要同时给密码
+        #[arg(long)]
+        encrypt_header: bool,
         /// 符号链接：skip 跳过（默认）/ store 保留链接（仅 7z）/ follow 跟随目标
         #[arg(long, value_name = "POLICY", default_value = "skip")]
         symlinks: String,
@@ -146,6 +149,9 @@ enum Command {
         archive: PathBuf,
         #[arg(long)]
         json: bool,
+        /// 加密头的 7z（-mhe=on）不给密码连条目名都读不出来
+        #[arg(short = 'p', long)]
+        password: Option<String>,
     },
     /// 校验归档完整性
     #[command(alias = "t")]
@@ -177,8 +183,8 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> plico_core::Result<ExitCode> {
     match cli.command {
-        Command::List { archive, json } => {
-            let reader = plico_formats::open(&archive)?;
+        Command::List { archive, json, password } => {
+            let reader = plico_formats::open_with_password(&archive, password.as_deref())?;
             if json {
                 print_json(&serde_json::json!({
                     "schema": JSON_SCHEMA,
@@ -339,6 +345,7 @@ fn run(cli: Cli) -> plico_core::Result<ExitCode> {
             each,
             verify,
             solid,
+            encrypt_header,
             symlinks,
         } => {
             use plico_formats::{CreateOptions, OutputFormat, SymlinkPolicy};
@@ -383,6 +390,7 @@ fn run(cli: Cli) -> plico_core::Result<ExitCode> {
                 each,
                 verify,
                 solid,
+                header_encryption: encrypt_header,
                 symlinks,
             };
             options.level = level.min(9);
