@@ -10,11 +10,15 @@ import { listen } from "@tauri-apps/api/event";
 import {
   cancelJob,
   createArchive,
+  jobsDrop,
+  jobsPending,
+  jobsResume,
   pauseJob,
   extractArchive,
   resolveArchivePath,
   revealInFinder,
 } from "../api";
+import type { PendingJob } from "../api";
 import type { CreateFormat } from "../api";
 import { basename } from "../types";
 import { t } from "../i18n";
@@ -149,6 +153,8 @@ export function formatLabel(format: string): string {
 
 interface State {
   tasks: Task[];
+  /** 上次没跑完的解压（断点续传入口），启动时扫一次 */
+  pending: PendingJob[];
   /** 拖拽悬停在窗口上 */
   dragging: boolean;
   /** 需要密码的包：App 据此弹密码框 */
@@ -162,6 +168,7 @@ let bound = false;
 export const useTasksStore = defineStore("tasks", {
   state: (): State => ({
     tasks: [],
+    pending: [],
     dragging: false,
     pendingPassword: null,
     notice: null,
@@ -387,6 +394,42 @@ export const useTasksStore = defineStore("tasks", {
       }
     },
 
+    /** 启动时扫一遍账本：有哪些解压上次没跑完。 */
+    async scanPending() {
+      try {
+        this.pending = await jobsPending();
+      } catch {
+        this.pending = [];
+      }
+    },
+
+    /** 从断点接着解。和普通解压一样进队列，受并发上限约束。 */
+    async resumePending(id: string, password?: string) {
+      const item = this.pending.find((entry) => entry.id === id);
+      if (!item) return;
+      this.pending = this.pending.filter((entry) => entry.id !== id);
+      this.enqueue(
+        {
+          kind: "extract",
+          name: displayName(item.source),
+          dest: item.dest,
+          source: item.source,
+          filesTotal: item.total || 0,
+        },
+        () => jobsResume(id, password),
+      );
+    },
+
+    /** 不续了：把账本删掉。 */
+    async forgetPending(id: string) {
+      this.pending = this.pending.filter((entry) => entry.id !== id);
+      try {
+        await jobsDrop(id);
+      } catch {
+        /* 记录可能已经被清掉 */
+      }
+    },
+
     /** 拖进来的路径：包和解混在一起时各归各的。 */
     async accept(paths: string[]) {
       if (paths.length === 0) return;
@@ -450,6 +493,11 @@ export const useTasksStore = defineStore("tasks", {
         task.status = "cancelled";
         task.message = t("keka.done.cancelled");
         this.pump();
+        // 解压被中途取消：账本已经记下了写到哪，把它摆到列表顶上让用户决定续不续。
+        // 稍等一下再扫——后端要把缓冲区里的记录落盘才会被拣出来。
+        if (task.kind === "extract") {
+          setTimeout(() => void this.scanPending(), 900);
+        }
       }
     },
 

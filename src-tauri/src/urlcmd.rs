@@ -85,6 +85,8 @@ fn extract(params: &HashMap<String, String>, zh: bool) -> Result<String, String>
         only: None,
         root_remap: None,
         on_conflict: None,
+        skip_entries: None,
+        on_entry_done: None,
     };
     let report = plico_formats::extract(&src, &options, &mut |_| {}, &|| false)
         .map_err(|err| {

@@ -393,6 +393,11 @@ impl RarReader {
             if !options.accepts(&rel) {
                 continue;
             }
+            // 断点续传：上次已经落盘的条目不再搬一次
+            if options.is_done(&rel) {
+                report.skipped += 1;
+                continue;
+            }
             let target = match options.target(&rel) {
                 Ok(Some(target)) => target,
                 Ok(None) => {
@@ -424,6 +429,7 @@ impl RarReader {
                 should_cancel,
             )?;
             report.files += 1;
+            options.mark_done(&name);
         }
         Ok(())
     }

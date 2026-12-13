@@ -105,6 +105,32 @@ export function extractArchive(
   });
 }
 
+/** 一条没跑完的解压记录（断点续传用） */
+export interface PendingJob {
+  id: string;
+  source: string;
+  dest: string;
+  conflict: string;
+  total: number;
+  done: number;
+  started: number;
+}
+
+/** 上次没跑完的解压任务，启动时列一次 */
+export function jobsPending(): Promise<PendingJob[]> {
+  return invoke<PendingJob[]>("jobs_pending");
+}
+
+/** 从断点接着解，返回新任务的后端 jobId */
+export function jobsResume(id: string, password?: string): Promise<string> {
+  return invoke<string>("jobs_resume", { id, password: password ?? null });
+}
+
+/** 忽略一条没跑完的记录 */
+export function jobsDrop(id: string): Promise<void> {
+  return invoke<void>("jobs_drop", { id });
+}
+
 /** 通知授权状态：granted / denied / undetermined / other */
 export function notificationPermission(request = false): Promise<string> {
   return invoke<string>("notification_permission", { request });

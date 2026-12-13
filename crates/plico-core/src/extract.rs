@@ -22,6 +22,9 @@ pub enum ConflictPolicy {
 /// 「应用到全部」由回调的实现方自己记着，核心不关心——它只负责一条一条问。
 pub type ConflictAsk = std::sync::Arc<dyn Fn(&Path) -> ConflictPolicy + Send + Sync>;
 
+/// 每写成一个条目回调一次，参数是归档内路径。断点续传靠它记账。
+pub type EntryHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct ExtractOptions {
     pub dest: PathBuf,
@@ -37,6 +40,10 @@ pub struct ExtractOptions {
     pub root_remap: Option<(String, String)>,
     /// 策略为 `Ask` 时的现场回调；`None` 时按 `Rename` 处理。
     pub on_conflict: Option<ConflictAsk>,
+    /// 断点续传：这些条目上次已经写完了，直接跳过，不再读数据、不再占磁盘。
+    pub skip_entries: Option<std::sync::Arc<std::collections::HashSet<String>>>,
+    /// 每写成一个条目回调一次，供上层落盘记账。
+    pub on_entry_done: Option<EntryHook>,
 }
 
 impl std::fmt::Debug for ExtractOptions {
@@ -62,6 +69,8 @@ impl ExtractOptions {
             only: None,
             root_remap: None,
             on_conflict: None,
+            skip_entries: None,
+            on_entry_done: None,
         }
     }
 
@@ -98,6 +107,20 @@ impl ExtractOptions {
             other => other,
         };
         resolve_target(&self.dest, &mapped, policy)
+    }
+
+    /// 这个条目上次是否已经解出来了（断点续传用）。
+    pub fn is_done(&self, entry_path: &str) -> bool {
+        self.skip_entries
+            .as_ref()
+            .is_some_and(|done| done.contains(entry_path))
+    }
+
+    /// 记一笔：这个条目已经完整落盘。回调里的锁由上层持有。
+    pub fn mark_done(&self, entry_path: &str) {
+        if let Some(hook) = &self.on_entry_done {
+            hook(entry_path);
+        }
     }
 
     /// 该条目是否在本次解压范围内。

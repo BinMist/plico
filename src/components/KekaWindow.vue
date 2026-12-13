@@ -26,6 +26,7 @@ const presets = usePresetsStore();
 const version = ref("");
 onMounted(async () => {
   void presets.load();
+  void tasks.scanPending();
   try {
     version.value = await getVersion();
   } catch {
@@ -282,7 +283,58 @@ function onTaskClick(task: Task) {
       </div>
     </header>
 
-    <div v-if="tasks.tasks.length" ref="listEl" class="task-list" @click="formatOpen = false">
+    <div
+      v-if="tasks.tasks.length || tasks.pending.length"
+      ref="listEl"
+      class="task-list"
+      @click="formatOpen = false"
+    >
+      <article
+        v-for="item in tasks.pending"
+        :key="`p-${item.id}`"
+        class="task resume"
+        :title="item.dest"
+      >
+        <span class="task-icon" data-kind="extract">
+          <svg width="16" height="18" viewBox="0 0 16 18" aria-hidden="true">
+            <path
+              d="M2 2.2c0-.7.5-1.2 1.2-1.2h6.1L14 5.9v9.9c0 .7-.5 1.2-1.2 1.2H3.2c-.7 0-1.2-.5-1.2-1.2z"
+              fill="currentColor"
+              opacity=".9"
+            />
+            <path d="M9.2 1v4.6h4.6" fill="none" stroke="#1c1c1e" stroke-width="1" />
+            <path d="M8 4v6m0 0L6.2 8.2M8 10l1.8-1.8" fill="none" stroke="#fff" stroke-width="1.2" stroke-linecap="round" />
+          </svg>
+        </span>
+
+        <div class="task-main">
+          <div class="task-row">
+            <span class="task-title">{{ t("keka.resume.title", { name: basename(item.source) }) }}</span>
+            <button
+              type="button"
+              class="task-resume"
+              @click.stop="tasks.resumePending(item.id)"
+            >
+              {{ t("keka.resume.action") }}
+            </button>
+            <button
+              type="button"
+              class="task-stop"
+              :title="t('keka.resume.drop')"
+              @click.stop="tasks.forgetPending(item.id)"
+            >
+              <svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true">
+                <circle cx="6.5" cy="6.5" r="6" fill="none" stroke="currentColor" stroke-width="1" />
+                <path d="M4.4 4.4l4.2 4.2M8.6 4.4l-4.2 4.2" stroke="currentColor" stroke-width="1" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
+          <div class="task-sub">
+            {{ item.total ? t("keka.resume.progress", { done: item.done, total: item.total }) : t("keka.resume.done", { done: item.done }) }}
+          </div>
+        </div>
+      </article>
+
       <article
         v-for="task in tasks.tasks"
         :key="task.id"
@@ -638,6 +690,26 @@ function onTaskClick(task: Task) {
 
 .task:hover .task-priority { opacity: 1; }
 .task-priority:hover { color: rgb(var(--ink-rgb) / 0.8); }
+
+/* 断点续传的行：还没开始跑，给一个实心小按钮，比任务行的图标按钮更好点 */
+.task.resume { background: rgb(10 132 255 / 0.06); }
+.task.resume:hover { background: rgb(10 132 255 / 0.1); }
+
+.task-resume {
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 10px;
+  background: rgb(10 132 255 / 0.9);
+  color: #fff;
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 20px;
+  cursor: default;
+}
+
+.task-resume:hover { background: rgb(10 132 255 / 1); }
 
 .task-icon {
   flex: 0 0 auto;

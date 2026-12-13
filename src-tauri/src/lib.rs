@@ -15,6 +15,7 @@ mod services;
 mod notify_auth;
 mod urlcmd;
 mod history;
+mod journal;
 mod keychain;
 mod prefs;
 mod presets;
@@ -610,6 +611,49 @@ struct VerifyReport {
     bytes: u64,
 }
 
+/// 上次没跑完的解压：启动时列一次，用户在任务列表里点「继续」。
+#[tauri::command]
+fn jobs_pending(app: tauri::AppHandle) -> Vec<journal::Pending> {
+    journal::pending(&app)
+}
+
+/// 忽略一条没跑完的记录（用户不想续了）。
+#[tauri::command]
+fn jobs_drop(app: tauri::AppHandle, id: String) {
+    journal::forget(&app, &id);
+}
+
+/// 从上次断的地方接着解。
+///
+/// 传进来的 `id` 是账本里的记录 id，不是 job id；新任务是另一个 job。
+#[tauri::command]
+fn jobs_resume(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    jobs: State<'_, Jobs>,
+    conflicts: State<'_, Conflicts>,
+    id: String,
+    password: Option<String>,
+) -> Result<String, String> {
+    let record = journal::pending(&app)
+        .into_iter()
+        .find(|item| item.id == id)
+        .ok_or_else(|| "这条记录已经不在了".to_string())?;
+    start_extract(
+        app,
+        window,
+        jobs.0.clone(),
+        conflicts.0.clone(),
+        record.source,
+        record.dest,
+        // 续传一律覆盖：剩下的条目上次没落地，不存在撞名问题
+        ConflictPolicy::Overwrite,
+        None,
+        password,
+        Some(id),
+    )
+}
+
 /// 手动校验一个归档（读一遍全部内容，比对声明的校验和）。
 ///
 /// 打包后自动校验走的是压缩命令里的 `verify` 选项；这里是用户主动点的那次，
@@ -816,6 +860,8 @@ fn prepare_drag(
         only: Some(entries.clone()),
         root_remap: None,
         on_conflict: None,
+        skip_entries: None,
+        on_entry_done: None,
     };
     plico_formats::extract(Path::new(&path), &options, &mut |_| {}, &|| false)
         .map_err(|err| err.to_string())?;
@@ -891,6 +937,8 @@ fn open_entry_externally(
         only: Some(vec![entry.clone()]),
         root_remap: None,
         on_conflict: None,
+        skip_entries: None,
+        on_entry_done: None,
     };
     plico_formats::extract(
         Path::new(&path),
@@ -1118,22 +1166,53 @@ fn extract_archive(
     only: Option<Vec<String>>,
     password: Option<String>,
 ) -> Result<String, String> {
+    start_extract(app, window, jobs.0.clone(), conflicts.0.clone(), path, dest, conflict, only, password, None)
+}
+
+/// 解压任务的实际启动函数。`resume` 里带的是上次已经写完的条目集合——
+/// 非空时这一趟就是断点续传。
+#[allow(clippy::too_many_arguments)]
+fn start_extract(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    jobs: Arc<Mutex<HashMap<String, Arc<JobControl>>>>,
+    conflict_registry: Arc<Mutex<HashMap<String, Arc<ConflictSink>>>>,
+    path: String,
+    dest: String,
+    conflict: ConflictPolicy,
+    only: Option<Vec<String>>,
+    password: Option<String>,
+    resume: Option<String>,
+) -> Result<String, String> {
     let job_id = next_job_id();
     let control = Arc::new(JobControl::new());
 
-    if let Ok(mut map) = jobs.0.lock() {
+    if let Ok(mut map) = jobs.lock() {
         map.insert(job_id.clone(), control.clone());
     }
 
     let window = window.clone();
-    let registry = jobs.0.clone();
-    let conflict_registry = conflicts.0.clone();
+    let registry = jobs.clone();
+    let app_handle = app.clone();
     let id = job_id.clone();
     // 线程里要用它写通知（dest 在闭包里被移动过，这里先留一份显示名）
     let notify_name = path.clone();
     std::thread::spawn(move || {
         let mut progress = ProgressEmitter::new(window.clone(), id.clone());
         let mut on_progress = |p: Progress| progress.emit(p);
+
+        // 断点续传：先把上一趟写完的条目读出来，再把旧记录作废；
+        // 这一趟自己也记一份，下次中断还能接着续。
+        let skip: Option<Arc<std::collections::HashSet<String>>> = match &resume {
+            Some(old_id) => {
+                let set = journal::done_set(&app_handle, old_id);
+                journal::forget(&app_handle, old_id);
+                (!set.is_empty()).then(|| Arc::new(set))
+            }
+            None => None,
+        };
+        let log = journal::Journal::begin(&app_handle, &id, &path, &dest, "overwrite", 0)
+            .map(Arc::new);
 
         // 撞名问一句：把问题发给前端，原地等答复；期间按取消键就按「跳过」收场
         let ask_registry = conflict_registry.clone();
@@ -1193,22 +1272,33 @@ fn extract_archive(
             choice
         });
 
+        // 续传时一律按覆盖写：已完成的条目靠 skip 集合挡掉，剩下的条目
+        // 上次压根没落地，不存在撞名；用 Rename 反而会因为目标根目录已经
+        // 存在（那是我们自己建的）把整包解到 `x (1)` 里去。
+        let effective = if skip.is_some() { ConflictPolicy::Overwrite } else { conflict };
         let mut options = ExtractOptions {
             dest: PathBuf::from(&dest),
-            conflict,
+            conflict: effective,
             preserve_mode: true,
             password,
             only: only.clone(),
             root_remap: None,
             on_conflict: None,
+            skip_entries: skip,
+            on_entry_done: None,
         };
-        if conflict == ConflictPolicy::Ask {
+        if effective == ConflictPolicy::Ask {
             options.on_conflict = Some(on_conflict);
+        }
+        if let Some(log) = &log {
+            let sink = log.clone();
+            options.on_entry_done = Some(Arc::new(move |name: &str| sink.mark(name)));
         }
         let gate = control.clone();
         let should_cancel = move || gate.should_stop();
 
         let result = plico_formats::extract(Path::new(&path), &options, &mut on_progress, &should_cancel);
+        let finished_ok = result.is_ok();
 
         match result {
             Ok(report) => {
@@ -1248,6 +1338,12 @@ fn extract_archive(
                     },
                 );
             }
+        }
+
+        // 成功就抹掉账本；失败 / 取消留着，下次启动还能接着解。
+        // 一个条目都没写成时 pending() 会自己把空记录清掉，不会留垃圾。
+        if let Some(log) = log {
+            log.finish(!finished_ok);
         }
 
         if let Ok(mut map) = registry.lock() {
@@ -1701,6 +1797,9 @@ pub fn run() {
             create_archive,
             resolve_archive_path,
             verify_archive,
+            jobs_pending,
+            jobs_resume,
+            jobs_drop,
             notification_permission,
             open_notification_settings,
             cancel_job,

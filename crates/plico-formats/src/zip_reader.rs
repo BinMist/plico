@@ -66,7 +66,7 @@ impl ZipReader {
         let files_total = self
             .entries
             .iter()
-            .filter(|e| !e.is_dir && options.accepts(&e.path))
+            .filter(|e| !e.is_dir && options.accepts(&e.path) && !options.is_done(&e.path))
             .count();
         let bytes_total = self.info.total_size;
 
@@ -101,6 +101,11 @@ impl ZipReader {
             }
             // 只解指定条目时，目录条目按需创建（父目录随后由文件写入时补）
             if !options.accepts(&normalized) {
+                continue;
+            }
+            // 断点续传：上次已经写完整的不再读一遍
+            if options.is_done(&normalized) {
+                report.skipped += 1;
                 continue;
             }
 
@@ -154,6 +159,7 @@ impl ZipReader {
 
             apply_metadata(&target, stamp_mode, stamp_mtime);
             report.files += 1;
+            options.mark_done(&normalized);
             let _ = written;
             // 空文件没有数据块，上面的回调一次都不会进；每收一个条目补报一次，
             // 否则全是 0 字节的包（脚本生成的目录树很常见）进度条会一直停在 0%

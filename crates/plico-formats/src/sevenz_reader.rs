@@ -101,7 +101,7 @@ impl SevenZReader {
         let files_total = self
             .entries
             .iter()
-            .filter(|e| !e.is_dir && options.accepts(&e.path))
+            .filter(|e| !e.is_dir && options.accepts(&e.path) && !options.is_done(&e.path))
             .count();
         let bytes_total = self.info.total_size;
 
@@ -116,6 +116,10 @@ impl SevenZReader {
 
             let name = normalize_name(file.name());
             if name.is_empty() || file.is_anti_item || !options.accepts(&name) {
+                return Ok(true);
+            }
+            if !file.is_directory() && options.is_done(&name) {
+                report.skipped += 1;
                 return Ok(true);
             }
 
@@ -188,6 +192,7 @@ impl SevenZReader {
                 Ok(_) => {
                     apply_metadata(&target, stamp_mode, stamp_mtime);
                     report.files += 1;
+                    options.mark_done(&name);
                     Ok(true)
                 }
                 Err(err) => {

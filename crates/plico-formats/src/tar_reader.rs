@@ -115,7 +115,7 @@ impl TarReader {
         let files_total = self
             .entries
             .iter()
-            .filter(|e| !e.is_dir && options.accepts(&e.path))
+            .filter(|e| !e.is_dir && options.accepts(&e.path) && !options.is_done(&e.path))
             .count();
         let bytes_total = self.info.total_size;
 
@@ -156,6 +156,10 @@ impl TarReader {
                 .trim_end_matches('/')
                 .to_string();
             if path.is_empty() || !options.accepts(&path) {
+                continue;
+            }
+            if !entry_type.is_dir() && options.is_done(&path) {
+                report.skipped += 1;
                 continue;
             }
 
@@ -206,6 +210,7 @@ impl TarReader {
 
             apply_metadata(&target, stamp_mode, mtime);
             report.files += 1;
+            options.mark_done(&path);
         }
 
         dirs.finish();
