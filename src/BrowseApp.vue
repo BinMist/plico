@@ -128,6 +128,43 @@ function resetScroll() {
   selected.value = -1;
 }
 
+/** 有子项的目录才算「能展开」；空目录不该有那个三角 */
+const parents = ref(new Set<string>());
+const parentsKnown = ref(false);
+
+function normPath(p: string): string {
+  return p.endsWith("/") ? p.slice(0, -1) : p;
+}
+
+async function loadParents() {
+  const gen = generation.value;
+  const count = info.value?.entryCount ?? 0;
+  if (count === 0 || count > 20000) {
+    parentsKnown.value = false;
+    parents.value = new Set();
+    return;
+  }
+  try {
+    const paths = await listAllPaths(path.value, "", null, false, [], password.value || null);
+    if (gen !== generation.value) return;
+    const set = new Set<string>();
+    for (const item of paths) {
+      const trimmed = normPath(item);
+      const idx = trimmed.lastIndexOf("/");
+      if (idx > 0) set.add(trimmed.slice(0, idx));
+    }
+    parents.value = set;
+    parentsKnown.value = true;
+  } catch {
+    parentsKnown.value = false;
+  }
+}
+
+function hasChild(entry: Entry): boolean {
+  if (!parentsKnown.value) return true;
+  return parents.value.has(normPath(entry.path));
+}
+
 async function loadFirstPage() {
   const gen = generation.value;
   const page = await listArchive(
@@ -170,6 +207,7 @@ async function reload(fresh: boolean) {
     }
     needsPassword.value = false;
     await loadFirstPage();
+    void loadParents();
   } catch (err) {
     error.value = message(err);
     if (/密码/.test(error.value)) {
@@ -634,7 +672,7 @@ const header = computed(() => {
           </button>
           <div class="cell name" :style="{ paddingLeft: `${(row.entry ? depthOf(row.entry) * 16 : 0)}px` }">
             <svg
-              v-if="row.entry?.isDir"
+              v-if="row.entry?.isDir && hasChild(row.entry)"
               class="chev"
               :class="{ closed: isCollapsed(row.entry) }"
               viewBox="0 0 12 12"
