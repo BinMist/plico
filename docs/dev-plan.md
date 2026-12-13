@@ -826,3 +826,28 @@ RAR 是专有格式，7-Zip 只有解压代码（unRAR 许可也明令不许拿�
 
 - 本机没有 `lzip` 命令行，lzip 的互操作靠 `xz --format=lzip` 双向验证（已通过）。
 - ISO 只读：写侧不提供「打包成 ISO」，需要时用 `7zz a -tiso`（7-Zip 本身也不支持写 ISO，实测报 `E_NOTIMPL`）。
+
+## P20 写侧可靠性：空间预检与残卷清理（2026-12-14）
+
+按 `docs/plan-2026-12-14.md` 的 P20 落地。三条里落了两条，第三条（7z 恢复记录）经实测在 7-Zip 命令行上不可行，改为不实现。
+
+- **空间预检**（`plico-core/src/space.rs`，新增）：`available_space(dir)` 用 `statvfs` 读目标所在卷的可用量，路径还不存在时向上找最近一个存在的祖先（新建包的目标目录往往就是这种情况）；`ensure_space(dir, needed)` 不足时报 `PlicoError::NoSpace`，文案是「空间不足：还差 X（需要 Y，/path 只有 Z 可用）」，退出码 31（沿用 coreutils 的 `ENOSPC` 习惯）。非 unix 平台返回 `None`，不预检也不误报。
+- **估算口径**：打包按 `bytes × 1.05 + 64 MB` 留水位（`create_estimate`），因为压缩比不可预知，只能防「明显装不下」；解压按条目表 `total_size` 汇总，再加同档水位。宁可放过临界值，也不要卡住本来能成的任务。
+- **插入位置**：解压在 `plico-formats/src/lib.rs` 的 `extract` 里，17 个格式分支统一在 `plan_root` 之前判一次；打包在 `create.rs` 里三处——单流在 `write_stream` 解开目标路径之后、归档主路径在算完 `bytes_total` 之后、RAR 走 `measure_bytes`（借 `collect` 先量一遍，因为 `rar` 是外部进程，没法边写边判）。
+- **残卷清理**：`split_archive` 改成先 `split_into_parts` 切完再删整包，中途失败就按 `{index:03}` 逐个删已落盘的卷，不留 `x.zip.001` 这类半套。单包失败路径原本就会删主包，这次一并核对了暂存目录。
+- **7z 恢复记录——实测否决**：`7zz` 23.01 与 25.01 执行 `a -rr3` / `-rr3%` / `-rr=3` 一律 `Command Line Error: Too long switch`，`-mrr=3` / `-mre=30k` 一律 `E_INVALIDARG`；`7zz a -h` 与官方 `MANUAL/` 全文都没有 recovery 相关条目；Keka 源码里也 grep 不到。结论是 7-Zip 命令行根本无法创建恢复记录（图形版另有一套内部实现）。因此 `CreateOptions.recovery`、`-rr` 透传、`prefs.recovery`、设置面板档位、i18n 文案、CLI `--recovery` 全部删除，不在产品里留一个永远不生效的开关。真要做只能按 7z 规范自己写 `kRecovery` 流，得单独立期评估。
+
+测试（`crates/plico-formats/tests/p20.rs`，4 例）：
+
+- 改坏包中间一个字节后 `verify` 报损坏。
+- 源文件不可读导致打包失败，断言目标目录不留半截包。
+- `ensure_space` 传 `u64::MAX / 4` 必报「空间不足」。
+- 正常小包不被预检误伤，解压能读回原文。
+
+真机验证：`hdiutil` 造 20 MB 的 APFS 小卷挂在 `/Volumes/PlicoTest`，往里压 40 MB 随机文件，得到「空间不足：还差 84.7 MB（需要 104.1 MB，/Volumes/PlicoTest 只有 19.3 MB 可用）」，卷上没留下任何文件。
+
+已知边界：
+
+- 预检是「开跑前的一次判断」，不是配额；压缩中盘被别的东西占满仍会拿到 `ENOSPC`，只是这种情况不再常见。
+- 压缩比没法预估，1.05 这个系数对已压缩素材（视频、图片）偏紧，对文本偏松，只用于挡明显不够的场景。
+- 解压的 `total_size` 依赖条目表自报大小，恶意包或格式不规范的包可能少报，此时预检形同虚设，落盘仍是唯一真相。

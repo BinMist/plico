@@ -346,6 +346,22 @@ pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Box<dyn
 ///
 /// 不这么做的话，目录条目会被改成 `x (1)`，而子文件仍按 `x/...` 落盘，
 /// 结果是空目录加一堆散落在原处的文件——比直接覆盖还糟。
+/// 解压前的空间预检。
+///
+/// 按条目表算「要写出多少字节」——这是保守估计：个别格式的大小字段可能偏小，
+/// 所以再留 16MB 余量。估不准最多是提前提示一次，不会误伤正常解压。
+fn precheck_space(entries: &[plico_core::Entry], options: &ExtractOptions) -> Result<()> {
+    let needed: u64 = entries
+        .iter()
+        .filter(|e| !e.is_dir && options.accepts(&e.path))
+        .map(|e| e.size)
+        .sum();
+    plico_core::space::ensure_space(
+        &options.dest,
+        needed.saturating_add(plico_core::space::SLACK / 4),
+    )
+}
+
 fn plan_root(entries: &[plico_core::Entry], options: &ExtractOptions) -> ExtractOptions {
     let mut planned = options.clone();
     planned.root_remap = None;
@@ -406,86 +422,103 @@ pub fn extract(
     match detect_format(path) {
         Format::Zip => {
             let r = ZipReader::open(path)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::SevenZip => {
             let r = SevenZReader::open_with_password(path, options.password.as_deref())?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::Rar => {
             let r = RarReader::open_with_password(path, options.password.as_deref())?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::Tar => {
             let r = TarReader::open(path, Layer::None)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::TarGz => {
             let r = TarReader::open(path, Layer::Gzip)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::TarBz2 => {
             let r = TarReader::open(path, Layer::Bzip2)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::TarXz => {
             let r = TarReader::open(path, Layer::Xz)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::TarZstd => {
             let r = TarReader::open(path, Layer::Zstd)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::Gzip => {
             let r = StreamReader::open(path, Codec::Gzip)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::Bzip2 => {
             let r = StreamReader::open(path, Codec::Bzip2)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::Xz => {
             let r = StreamReader::open(path, Codec::Xz)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::Zstd => {
             let r = StreamReader::open(path, Codec::Zstd)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::Lzma => {
             let r = StreamReader::open(path, Codec::Lzma)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::Lzip => {
             let r = StreamReader::open(path, Codec::Lzip)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::Brotli => {
             let r = StreamReader::open(path, Codec::Brotli)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::Lz4 => {
             let r = StreamReader::open(path, Codec::Lz4)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }
         Format::Iso => {
             let r = IsoReader::open(path)?;
+            precheck_space(r.entries(), options)?;
             let o = plan_root(r.entries(), options);
             r.extract(&o, on_progress, should_cancel)
         }

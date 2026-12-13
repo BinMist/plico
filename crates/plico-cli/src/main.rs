@@ -397,6 +397,7 @@ fn run(cli: Cli) -> plico_core::Result<ExitCode> {
                 solid,
                 header_encryption: encrypt_header,
                 symlinks,
+                ..CreateOptions::default()
             };
             options.level = level.min(9);
 

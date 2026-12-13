@@ -9,6 +9,7 @@ pub mod error;
 pub mod extract;
 pub mod meta;
 pub mod reader;
+pub mod space;
 
 pub use detect::{detect, Format};
 pub use entry::Entry;

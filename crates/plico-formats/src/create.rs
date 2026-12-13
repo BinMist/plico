@@ -407,6 +407,11 @@ fn write_stream(
 
     let archive = resolve_output_path(archive);
     let total = meta.len();
+    // 先问一句装不装得下，别写到一半才 ENOSPC
+    plico_core::space::ensure_space(
+        archive.parent().unwrap_or_else(|| Path::new(".")),
+        plico_core::space::create_estimate(total),
+    )?;
     let name = source
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -536,6 +541,11 @@ fn create_one(
     // RAR 只能交给 rar 命令行：分卷、固实、加密头它一次做完，
     // 不再走 create_one 后面那套「写完再切分」的后处理
     if options.format == OutputFormat::Rar {
+        // rar 自己递归收目录，这里先按同样口径估一遍体积再问空间
+        plico_core::space::ensure_space(
+            archive.parent().unwrap_or_else(|| Path::new(".")),
+            plico_core::space::create_estimate(measure_bytes(sources, options.exclude_mac)),
+        )?;
         let mut report =
             crate::rar_cli::write_with_rar(archive, sources, options, on_progress, should_cancel)?;
         if options.verify {
@@ -591,6 +601,12 @@ fn create_one(
 
     let bytes_total: u64 = candidates.iter().map(|c| size_of(&c.source)).sum();
     let files_total = candidates.iter().filter(|c| !c.is_dir).count();
+
+    // 空间预检放在建目录之前：装不下就没必要留下空目录
+    plico_core::space::ensure_space(
+        archive.parent().unwrap_or_else(|| Path::new(".")),
+        plico_core::space::create_estimate(bytes_total),
+    )?;
 
     if let Some(parent) = archive.parent() {
         if !parent.as_os_str().is_empty() {
@@ -740,6 +756,27 @@ fn remove_source(path: &Path) -> std::io::Result<()> {
 /// 不用 PKZIP 的多卷格式：那个要改 central directory 的分卷标记，zip crate 不支持，
 /// 而且只有部分工具认。切成连续段更好解释——把各段按序拼回去就是原归档。
 fn split_archive(archive: &Path, size: u64) -> Result<usize> {
+    match split_into_parts(archive, size) {
+        Ok(parts) => {
+            fs::remove_file(archive)?;
+            Ok(parts)
+        }
+        Err(err) => {
+            // 切到一半失败：已经落盘的 `.001/.002…` 也要一起删掉，
+            // 否则用户看到一堆补不回来的残卷，比整个失败还糟
+            for index in 1..=9999usize {
+                let path = PathBuf::from(format!("{}.{index:03}", archive.display()));
+                if !path.exists() {
+                    break;
+                }
+                let _ = fs::remove_file(path);
+            }
+            Err(err)
+        }
+    }
+}
+
+fn split_into_parts(archive: &Path, size: u64) -> Result<usize> {
     let mut source = File::open(archive)?;
     let total = source.metadata()?.len();
     let mut buffer = vec![0u8; 64 * 1024];
@@ -780,7 +817,6 @@ fn split_archive(archive: &Path, size: u64) -> Result<usize> {
         index = 2;
     }
     drop(part);
-    fs::remove_file(archive)?;
     Ok(index - 1)
 }
 
@@ -1246,4 +1282,33 @@ fn unix_mode(_meta: &fs::Metadata) -> u32 {
 
 fn size_of(path: &Path) -> u64 {
     fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+/// 递归量一遍源有多大，只给空间预检用（rar 分支不建候选表，但同样要问空间）。
+///
+/// 不跟随符号链接：链接按「几乎不占空间」算，估小了也不会误报空间不足。
+fn measure_bytes(sources: &[PathBuf], exclude_mac: bool) -> u64 {
+    let mut visited = std::collections::HashSet::new();
+    let mut candidates = Vec::new();
+    let mut skipped = 0usize;
+    for source in sources {
+        let Some(root) = source.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            continue;
+        };
+        let _ = collect(
+            source,
+            &root,
+            &mut candidates,
+            &mut skipped,
+            exclude_mac,
+            SymlinkPolicy::Skip,
+            &mut visited,
+            0,
+        );
+    }
+    candidates
+        .iter()
+        .filter(|c| !c.is_dir)
+        .map(|c| size_of(&c.source))
+        .sum()
 }

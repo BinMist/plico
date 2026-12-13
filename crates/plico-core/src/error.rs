@@ -26,6 +26,10 @@ pub enum PlicoError {
     #[error("已取消")]
     Cancelled,
 
+    /// 空间不足。消息里已带「还差多少 / 需要多少 / 可用多少」，直接展示给用户。
+    #[error("{0}")]
+    NoSpace(String),
+
     #[error("{0}")]
     Other(String),
 }
@@ -39,6 +43,8 @@ impl PlicoError {
             PlicoError::PasswordRequired | PlicoError::BadPassword => 11,
             PlicoError::Corrupt(_) => 12,
             PlicoError::Cancelled => 130,
+            // 31 沿用 coreutils 的 ENOSPC 习惯，脚本里好判断
+            PlicoError::NoSpace(_) => 31,
             _ => 1,
         }
     }
