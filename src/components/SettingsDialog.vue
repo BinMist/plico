@@ -5,16 +5,44 @@
  *
  * 每改一项就立刻落盘，没有「保存」按钮——macOS 上大部分偏好面板都这样。
  */
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { FORMATS } from "../formats";
 import { t } from "../i18n";
-import { passwordClear, passwordSave } from "../api";
+import { notificationPermission, openNotificationSettings, passwordClear, passwordSave } from "../api";
 import { usePrefsStore } from "../stores/prefs";
 import type { ConflictPolicy, SymlinkPolicy } from "../stores/prefs";
 
 const props = defineProps<{ embedded?: boolean }>();
 const emit = defineEmits<{ (e: "close"): void }>();
 const prefs = usePrefsStore();
+
+/**
+ * 通知授权：macOS 拒过一次之后就不会再弹，只能跳到系统设置里改。
+ * 状态是从 UNUserNotificationCenter 现问的，不是猜的。
+ */
+const notif = ref<"granted" | "denied" | "undetermined" | "other" | "">("");
+
+async function refreshNotif() {
+  try {
+    notif.value = (await notificationPermission()) as typeof notif.value;
+  } catch {
+    notif.value = "other";
+  }
+}
+
+async function fixNotif() {
+  if (notif.value === "denied") {
+    await openNotificationSettings();
+    return;
+  }
+  try {
+    notif.value = (await notificationPermission(true)) as typeof notif.value;
+  } catch {
+    notif.value = "other";
+  }
+}
+
+onMounted(() => void refreshNotif());
 
 const TEMP_OPTIONS = [
   { value: 0, label: () => t("settings.tempKeep.never") },
@@ -23,6 +51,19 @@ const TEMP_OPTIONS = [
   { value: 7, label: () => t("settings.tempKeep.days", { n: 7 }) },
   { value: 30, label: () => t("settings.tempKeep.days", { n: 30 }) },
 ];
+
+const notifLabel = computed(() => {
+  switch (notif.value) {
+    case "granted":
+      return t("settings.notify.granted");
+    case "denied":
+      return t("settings.notify.denied");
+    case "undetermined":
+      return t("settings.notify.ask");
+    default:
+      return notif.value ? t("settings.notify.unknown") : "";
+  }
+});
 
 function setLocale(value: string) {
   void prefs.patch({ locale: value as "system" | "zh" | "en" });
@@ -353,6 +394,21 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
           />
         </label>
 
+        <div class="pref-row">
+          <span class="pref-label">{{ t("settings.notify") }}</span>
+          <div class="pref-inline">
+            <span class="notif-state" :data-state="notif">{{ notifLabel }}</span>
+            <button
+              v-if="notif && notif !== 'granted'"
+              class="link-button"
+              type="button"
+              @click="fixNotif"
+            >
+              {{ notif === "denied" ? t("settings.notify.open") : t("settings.notify.allow") }}
+            </button>
+          </div>
+        </div>
+
         <p class="pref-section">{{ t("settings.section.maintenance") }}</p>
 
         <div class="pref-row">
@@ -447,6 +503,31 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   text-transform: none;
   color: rgba(255, 255, 255, 0.42);
 }
+
+.pref-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.notif-state {
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 11.5px;
+}
+
+.notif-state[data-state="denied"] { color: #ff9f0a; }
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #0a84ff;
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: default;
+}
+
+.link-button:hover { text-decoration: underline; }
 
 .pref-row {
   display: flex;

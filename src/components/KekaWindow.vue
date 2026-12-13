@@ -67,6 +67,34 @@ function titleOf(task: Task): string {
     : t("keka.task.extracting", { name: task.name });
 }
 
+/** 字节/秒 → 便于一眼读的速率 */
+function humanSpeed(bytes: number): string {
+  if (!bytes) return "";
+  const units = ["B/s", "KB/s", "MB/s", "GB/s"];
+  let value = bytes;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[index]}`;
+}
+
+/** 剩余秒数 → 「剩 1 分 20 秒」；不足一分钟只报秒 */
+function humanEta(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return "";
+  if (seconds < 60) return t("keka.task.etaSec", { n: Math.max(1, Math.round(seconds)) });
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  return t("keka.task.etaMin", { m: minutes, s: rest });
+}
+
+function speedOf(task: Task): string {
+  if (task.status !== "running") return "";
+  const parts = [humanSpeed(task.speed), humanEta(task.etaSeconds)].filter(Boolean);
+  return parts.join(" · ");
+}
+
 function subOf(task: Task): string {
   if (task.status === "queued") return t("keka.task.queued");
   if (task.status === "paused") return t("keka.task.paused");
@@ -173,6 +201,7 @@ function onTaskClick(task: Task) {
                 <path d="M4.4 4.4l4.2 4.2M8.6 4.4l-4.2 4.2" stroke="currentColor" stroke-width="1" stroke-linecap="round" />
               </svg>
             </button>
+            <span v-if="speedOf(task)" class="task-speed">{{ speedOf(task) }}</span>
             <span v-else-if="task.status === 'done'" class="task-check">✓</span>
           </div>
 
@@ -382,6 +411,16 @@ function onTaskClick(task: Task) {
 .task-pause:hover,
 .task-stop:hover { color: rgba(255, 255, 255, 0.8); }
 .task-check { color: #32d74b; font-size: 11px; }
+
+/* 速率与剩余时间：右对齐的小字，标题被挤到省略号也不换行 */
+.task-speed {
+  flex: 0 0 auto;
+  margin-left: 4px;
+  color: rgba(255, 255, 255, 0.45);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 .task-bar {
   height: 3px;

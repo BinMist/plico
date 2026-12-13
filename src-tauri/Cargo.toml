@@ -20,6 +20,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-notification = "2"
+tauri-plugin-drag = "2"
 plico-core = { path = "../crates/plico-core" }
 plico-formats = { path = "../crates/plico-formats" }
 serde.workspace = true
@@ -27,3 +28,14 @@ serde_json.workspace = true
 base64 = "0.23.1"
 url = "2"
 ureq = { version = "3.6.0", features = ["json"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# 只为了问系统一句「通知授权给没给」——tauri 的通知插件在桌面端一律报 Granted
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-user-notifications = { version = "0.3", features = [
+    "UNUserNotificationCenter",
+    "UNNotificationSettings",
+    "block2",
+] }
+block2 = "0.6"

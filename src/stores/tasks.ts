@@ -42,6 +42,10 @@ export interface Task {
   bytesTotal: number;
   /** 后端报的当前条目 */
   current: string;
+  /** 最近的平均速度（字节/秒），后端每 80ms 估一次 */
+  speed: number;
+  /** 预估剩余秒数，估不出来就是 null */
+  etaSeconds: number | null;
   /** 完成后的副文案（解压了几个、跳过几个…） */
   message: string;
   /** 失败原因 */
@@ -56,6 +60,8 @@ interface ProgressPayload {
   bytesDone: number;
   bytesTotal: number;
   current: string;
+  speed?: number;
+  etaSeconds?: number | null;
 }
 
 interface DonePayload {
@@ -190,6 +196,9 @@ export const useTasksStore = defineStore("tasks", {
         task.bytesDone = event.payload.bytesDone;
         task.bytesTotal = event.payload.bytesTotal;
         task.current = event.payload.current;
+        if (typeof event.payload.speed === "number") task.speed = event.payload.speed;
+        task.etaSeconds =
+          typeof event.payload.etaSeconds === "number" ? event.payload.etaSeconds : null;
       });
 
       void listen<DonePayload>("job://done", (event) => {
@@ -315,6 +324,8 @@ export const useTasksStore = defineStore("tasks", {
         bytesDone: 0,
         bytesTotal: 0,
         current: "",
+        speed: 0,
+        etaSeconds: null,
         message: "",
         error: "",
         startedAt: 0,

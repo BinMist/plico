@@ -104,6 +104,21 @@ export function extractArchive(
   });
 }
 
+/** 通知授权状态：granted / denied / undetermined / other */
+export function notificationPermission(request = false): Promise<string> {
+  return invoke<string>("notification_permission", { request });
+}
+
+/** 跳到系统设置的「通知」面板 */
+export function openNotificationSettings(): Promise<void> {
+  return invoke<void>("open_notification_settings");
+}
+
+/** 手动校验归档：把内容读一遍，返回解开的字节数，失败时抛错带原因 */
+export function verifyArchive(path: string, password?: string): Promise<{ bytes: number }> {
+  return invoke<{ bytes: number }>("verify_archive", { path, password: password ?? null });
+}
+
 /** 回答「同名文件」对话框：applyAll 之后同一个任务的后续撞名都按这个来 */
 export function answerConflict(
   jobId: string,

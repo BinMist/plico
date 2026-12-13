@@ -661,3 +661,18 @@ P7b 留下的第二个尾巴。之前把 `src/stores` 里的文件一条条勾�
 - **WinRAR 分卷**：`split_parts` 重写，现在认四种命名——`a.zip.001…`、`a.part1.rar / a.part01.rar`、`a.z01… + a.zip`、`a.rar + a.r00…`；打开中间任意一段也能从第一段找起。老式 `.z01` 跨卷的最后一段是 `.zip`，拼接顺序要把它排在最后，这点单独有测试兜着。
 
 测试：`crates/plico-formats/tests/p13.rs` 六个用例覆盖四种分卷命名和「单个文件不当分卷」；`plico-core` 里补了 `Ask` 有无回调两种分支。GUI 实测：把偏好设为「每次都问我」后解压撞名包，弹窗出现、勾选「都这样处理」点「保留两者」，第二个文件没有再问，落盘 `run (1).sh`、`a (1).txt`。
+
+## P14 通知授权、速度与剩余时间、手动校验、条目拖出（2026-12-13）
+
+四项都是「用久了才会发现少」的细节。
+
+- **系统通知授权**：`tauri-plugin-notification` 在桌面端把 `permission_state()` / `request_permission()` 写死返回 Granted，用户在系统设置里把通知关掉后，应用仍然以为发得出去，通知就静默消失。新增 `src-tauri/src/notify_auth.rs`（仅 macOS），直接用 objc2 问 `UNUserNotificationCenter`：`status()` 走 `getNotificationSettingsWithCompletionHandler`、`request()` 走 `requestAuthorizationWithOptions`，都带超时；另给 `open_notification_settings()` 打开通知面板。设置里的「系统通知」一行按真实状态显示「已开启 / 已被关闭（去系统设置…）/ 尚未授权（允许…）」。
+- **速度与剩余时间**：之前进度条只有一个百分比，长得慢也看不出是不是卡住。后端新增 `ProgressEmitter`，80ms 节流 + 指数滑动平均算速度，速度够快（>64KB/s）时给出剩余秒数；前端任务行在按钮前显示「1.2 MB/s · 剩余 12s」，只在运行中显示。
+- **手动校验**：菜单「校验归档…」（`Cmd+Shift+K`）选包后走 `plico_formats::verify` 全量读一遍，结果用 toast 报；归档浏览窗底栏也有「校验」按钮，结果显示在状态行。
+- **条目拖出到访达**：接 `tauri-plugin-drag`，按下行后移动超过 5px 起拖，先把选中条目解到临时目录（复用原有 `prepare_drag`），再交给系统拖拽会话，图标是画在 canvas 上的一张纸。纯点击不受影响（拖动后吞掉一次 click）。
+
+**代价与取舍**（改动比预期深）：
+
+- `drag` 2.1.1 依赖老的 gtk 0.18，加进来后整个 workspace 的 `tauri` 被解到 2.12.7（原来是 2.13.0），前端 `@tauri-apps/api` 跟着锁到 2.12.5、`@tauri-apps/plugin-dialog` 锁到 2.8.4，否则 `tauri build` 的版本一致性检查直接拦下。
+- tauri 2.12.7 没有 `PredefinedMenuItem::delete`（2.13 才加），编辑菜单里的「删除」项只能先去掉；⌘⌫ 在文本框里的行为待观察。
+- 为腾磁盘清过一次 `target/debug` 增量缓存（当时根卷只剩 125Mi，构建直接报 No space left）。

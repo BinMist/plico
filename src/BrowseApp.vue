@@ -9,7 +9,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { extractArchive, listAllPaths, listArchive, openEntryExternally, pickDirectory, readArchiveInfo } from "./api";
+import { extractArchive, listAllPaths, listArchive, openEntryExternally, pickDirectory, prepareDrag, readArchiveInfo, verifyArchive } from "./api";
 import ConflictDialog from "./components/ConflictDialog.vue";
 import type { ArchiveInfo, Entry, SortField } from "./types";
 import { basename, humanSize, ratio } from "./types";
@@ -29,6 +29,7 @@ const total = ref(0);
 const error = ref("");
 const needsPassword = ref(false);
 const password = ref("");
+const verifying = ref(false);
 const passwordInput = ref<HTMLInputElement | null>(null);
 
 const query = ref("");
@@ -241,6 +242,21 @@ async function extractSelected(to?: string) {
   } catch (err) {
     extracting.value = false;
     status.value = message(err);
+  }
+}
+
+/** 手动校验整包：读一遍全部条目，坏在哪后端会说 */
+async function verifyArchiveNow() {
+  if (verifying.value) return;
+  verifying.value = true;
+  status.value = t("browse.verifying");
+  try {
+    const report = await verifyArchive(path.value, password.value || undefined);
+    status.value = t("browse.verifyOk", { size: humanSize(report.bytes) });
+  } catch (err) {
+    status.value = t("browse.verifyBad", { msg: message(err) });
+  } finally {
+    verifying.value = false;
   }
 }
 
@@ -460,7 +476,86 @@ function chooseSort(field: Exclude<SortField, null>) {
 }
 
 function onRowClick(index: number) {
+  if (suppressClick) {
+    suppressClick = false;
+    return;
+  }
   selected.value = index;
+}
+
+/* 条目拖到访达：按下后移动超过阈值才起拖，纯点击不受影响 */
+let dragStart: { x: number; y: number; index: number } | null = null;
+let suppressClick = false;
+let dragging = false;
+
+/** 拖拽时给系统看的小图标：一张纸的文件形状，画在 canvas 上取 PNG。 */
+function dragIcon(): string {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext("2d");
+  if (!g) return "";
+  g.scale(2, 2);
+  g.beginPath();
+  g.moveTo(9, 2);
+  g.lineTo(21, 2);
+  g.lineTo(28, 9);
+  g.lineTo(28, 30);
+  g.lineTo(9, 30);
+  g.closePath();
+  g.fillStyle = "rgba(255,255,255,0.94)";
+  g.fill();
+  g.strokeStyle = "rgba(0,0,0,0.28)";
+  g.lineWidth = 1;
+  g.stroke();
+  g.beginPath();
+  g.moveTo(21, 2);
+  g.lineTo(21, 9);
+  g.lineTo(28, 9);
+  g.stroke();
+  return c.toDataURL("image/png");
+}
+
+function onRowPointerDown(row: { index: number; entry: Entry | null }, event: PointerEvent) {
+  if (event.button !== 0 || !row.entry) return;
+  dragStart = { x: event.clientX, y: event.clientY, index: row.index };
+  dragging = false;
+  window.addEventListener("pointermove", onDragMove);
+  window.addEventListener("pointerup", onDragEnd, { once: true });
+}
+
+function onDragEnd() {
+  dragStart = null;
+  window.removeEventListener("pointermove", onDragMove);
+}
+
+function onDragMove(event: PointerEvent) {
+  if (!dragStart || dragging) return;
+  if (Math.hypot(event.clientX - dragStart.x, event.clientY - dragStart.y) < 5) return;
+  const row = rows.value.find((r) => r.index === dragStart!.index);
+  const entry = row?.entry;
+  if (!entry) return;
+  dragging = true;
+  suppressClick = true;
+  window.removeEventListener("pointermove", onDragMove);
+  void startEntryDrag(entry);
+}
+
+async function startEntryDrag(entry: Entry) {
+  const list = picked.value.includes(entry.path) ? picked.value : [entry.path];
+  try {
+    const items = await prepareDrag(path.value, list, password.value || null);
+    const paths = items.map((i) => i.path);
+    if (!paths.length) return;
+    const drag = (window as any).__TAURI__?.drag;
+    if (!drag?.startDrag) {
+      error.value = t("browse.dragUnavailable");
+      return;
+    }
+    await drag.startDrag({ item: paths, icon: dragIcon() });
+  } catch (err) {
+    error.value = message(err);
+  }
 }
 
 async function onRowDouble(row: { index: number; entry: Entry | null }) {
@@ -658,6 +753,7 @@ const header = computed(() => {
           class="row"
           :class="{ on: row.index === selected, dir: row.entry?.isDir }"
           :style="{ transform: `translateY(${row.index * ROW}px)` }"
+          @pointerdown="onRowPointerDown(row, $event)"
           @click="onRowClick(row.index)"
           @dblclick="onRowDouble(row)"
         >
@@ -751,7 +847,10 @@ const header = computed(() => {
         <button v-if="picked.length" class="extract ghost" :disabled="extracting" @click="extractTo">
           {{ t("browse.extractTo") }}
         </button>
-        <span v-else-if="total" class="count">{{ t("browse.count", { n: total }) }}</span>
+        <button v-else-if="total" class="extract ghost" :disabled="verifying" @click="verifyArchiveNow">
+          {{ t("browse.verify") }}
+        </button>
+        <span v-if="total && !picked.length" class="count">{{ t("browse.count", { n: total }) }}</span>
       </div>
     </footer>
 

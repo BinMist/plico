@@ -11,6 +11,8 @@ use tauri::{Emitter, Manager, State};
 
 #[cfg(target_os = "macos")]
 mod services;
+#[cfg(target_os = "macos")]
+mod notify_auth;
 mod urlcmd;
 mod history;
 mod keychain;
@@ -313,6 +315,80 @@ struct JobProgress {
     bytes_done: u64,
     bytes_total: u64,
     current: String,
+    /// 最近一段的平均速度（字节/秒），前端拿来显示速率和剩余时间
+    speed: f64,
+    /// 预估还要多少秒；总量未知或者刚开始跑时为 None
+    eta_seconds: Option<f64>,
+}
+
+/// 进度节流 + 速度估算：两个任务的进度回调都用它，免得各写一份。
+///
+/// 速度用指数滑动平均，避免 80ms 窗口里数字乱跳；第一次量到有效数据之前
+/// 宁可不出数，也不要给用户一个「还剩 3 小时」的假预估。
+struct ProgressEmitter {
+    window: tauri::WebviewWindow,
+    job_id: String,
+    last: Instant,
+    prev_at: Instant,
+    prev_bytes: u64,
+    speed: f64,
+}
+
+impl ProgressEmitter {
+    fn new(window: tauri::WebviewWindow, job_id: String) -> Self {
+        let now = Instant::now();
+        Self {
+            window,
+            job_id,
+            last: now,
+            prev_at: now,
+            prev_bytes: 0,
+            speed: 0.0,
+        }
+    }
+
+    fn emit(&mut self, p: Progress) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.prev_at).as_secs_f64();
+        if p.bytes_done >= self.prev_bytes && elapsed > 0.12 {
+            let instant = (p.bytes_done - self.prev_bytes) as f64 / elapsed;
+            self.speed = if self.speed <= 0.0 {
+                instant
+            } else {
+                self.speed * 0.65 + instant * 0.35
+            };
+            self.prev_at = now;
+            self.prev_bytes = p.bytes_done;
+        }
+
+        let finished = p.bytes_total > 0 && p.bytes_done >= p.bytes_total;
+        // 每 80ms 一次，但最后一条必须发出去，否则进度条停在 99%
+        if !finished && self.last.elapsed() < Duration::from_millis(80) {
+            return;
+        }
+        self.last = now;
+
+        let remaining = p.bytes_total.saturating_sub(p.bytes_done) as f64;
+        let eta = if self.speed > 64.0 * 1024.0 && remaining > 0.0 && !finished {
+            Some(remaining / self.speed)
+        } else {
+            None
+        };
+
+        let _ = self.window.emit(
+            "job://progress",
+            JobProgress {
+                job_id: self.job_id.clone(),
+                files_done: p.files_done,
+                files_total: p.files_total,
+                bytes_done: p.bytes_done,
+                bytes_total: p.bytes_total,
+                current: p.current,
+                speed: self.speed,
+                eta_seconds: eta,
+            },
+        );
+    }
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -483,6 +559,72 @@ fn archive_entry(
         is_text: std::str::from_utf8(&bytes).is_ok(),
         base64: BASE64.encode(&bytes),
     })
+}
+
+/// 通知授权状态；`request` 为真时先弹一次系统授权框。
+#[tauri::command]
+fn notification_permission(request: bool) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        if request {
+            notify_auth::request()
+        } else {
+            notify_auth::status()
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = request;
+        "granted".to_string()
+    }
+}
+
+/// 打开系统设置里的通知面板：用户拒过之后只能到那儿改。
+#[tauri::command]
+fn open_notification_settings() {
+    #[cfg(target_os = "macos")]
+    notify_auth::open_settings();
+}
+
+/// 校验结果：能过就给条数，过不去就把第一个坏在哪说清楚。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifyReport {
+    bytes: u64,
+}
+
+/// 手动校验一个归档（读一遍全部内容，比对声明的校验和）。
+///
+/// 打包后自动校验走的是压缩命令里的 `verify` 选项；这里是用户主动点的那次，
+/// 所以放后台线程跑，前端只负责显示「校验中」。
+#[tauri::command]
+async fn verify_archive(
+    app: tauri::AppHandle,
+    path: String,
+    password: Option<String>,
+) -> Result<VerifyReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let password = password
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                if prefs::load(&app).remember_password {
+                    keychain::read()
+                } else {
+                    None
+                }
+            });
+        let bytes = plico_formats::verify(
+            Path::new(&path),
+            password.as_deref(),
+            &mut |_| {},
+            &|| false,
+        )
+        .map_err(|err| err.to_string())?;
+        Ok(VerifyReport { bytes })
+    })
+    .await
+    .map_err(|err| format!("校验线程出错：{err}"))?
 }
 
 /// 面板里预览“最终会存到哪”：同名已存在时返回加序号后的路径。
@@ -848,25 +990,8 @@ fn create_archive(
     let registry = jobs.0.clone();
     let id = job_id.clone();
     std::thread::spawn(move || {
-        let mut last = Instant::now();
-        let mut on_progress = |p: Progress| {
-            let finished = p.bytes_done >= p.bytes_total;
-            if !finished && last.elapsed() < Duration::from_millis(80) {
-                return;
-            }
-            last = Instant::now();
-            let _ = window.emit(
-                "job://progress",
-                JobProgress {
-                    job_id: id.clone(),
-                    files_done: p.files_done,
-                    files_total: p.files_total,
-                    bytes_done: p.bytes_done,
-                    bytes_total: p.bytes_total,
-                    current: p.current,
-                },
-            );
-        };
+        let mut progress = ProgressEmitter::new(window.clone(), id.clone());
+        let mut on_progress = |p: Progress| progress.emit(p);
 
         let symlinks = match symlinks.as_deref() {
             Some("store") => plico_formats::SymlinkPolicy::Store,
@@ -990,26 +1115,8 @@ fn extract_archive(
     // 线程里要用它写通知（dest 在闭包里被移动过，这里先留一份显示名）
     let notify_name = path.clone();
     std::thread::spawn(move || {
-        let mut last = Instant::now();
-        let mut on_progress = |p: Progress| {
-            let finished = p.bytes_done >= p.bytes_total;
-            // 每 80ms 一次，但最后一条必须发出去，否则进度条停在 99%
-            if !finished && last.elapsed() < Duration::from_millis(80) {
-                return;
-            }
-            last = Instant::now();
-            let _ = window.emit(
-                "job://progress",
-                JobProgress {
-                    job_id: id.clone(),
-                    files_done: p.files_done,
-                    files_total: p.files_total,
-                    bytes_done: p.bytes_done,
-                    bytes_total: p.bytes_total,
-                    current: p.current,
-                },
-            );
-        };
+        let mut progress = ProgressEmitter::new(window.clone(), id.clone());
+        let mut on_progress = |p: Progress| progress.emit(p);
 
         // 撞名问一句：把问题发给前端，原地等答复；期间按取消键就按「跳过」收场
         let ask_registry = conflict_registry.clone();
@@ -1339,6 +1446,9 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<BuiltMenu> {
     let extract_to = MenuItemBuilder::with_id("extract-to", "解压到…")
         .accelerator("CmdOrCtrl+Shift+E")
         .build(app)?;
+    let verify_archive = MenuItemBuilder::with_id("verify-archive", "校验归档…")
+        .accelerator("CmdOrCtrl+Shift+K")
+        .build(app)?;
     let pick_files = MenuItemBuilder::with_id("pick-files", "选择文件以压缩…")
         .accelerator("CmdOrCtrl+Shift+O")
         .build(app)?;
@@ -1366,6 +1476,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<BuiltMenu> {
     let file_menu = SubmenuBuilder::new(app, "文件")
         .item(&open_archive)
         .item(&extract_to)
+        .item(&verify_archive)
         .item(&browse)
         .item(&recent)
         .item(&pick_files)
@@ -1378,7 +1489,6 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<BuiltMenu> {
     let cut = PredefinedMenuItem::cut(app, Some("剪切"))?;
     let copy = PredefinedMenuItem::copy(app, Some("拷贝"))?;
     let paste = PredefinedMenuItem::paste(app, Some("粘贴"))?;
-    let delete = PredefinedMenuItem::delete(app, Some("删除"))?;
     let select_all = PredefinedMenuItem::select_all(app, Some("全选"))?;
     let edit_menu = SubmenuBuilder::new(app, "编辑")
         .item(&undo)
@@ -1388,7 +1498,6 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<BuiltMenu> {
         .item(&copy)
         .item(&paste)
         .separator()
-        .item(&delete)
         .item(&select_all)
         .build()?;
 
@@ -1442,6 +1551,9 @@ fn on_menu_click(app: &tauri::AppHandle, id: &str) {
         }
         "browse-archive" => {
             let _ = app.emit_to("main", "menu://browse-archive", ());
+        }
+        "verify-archive" => {
+            let _ = app.emit_to("main", "menu://verify-archive", ());
         }
         "extract-to" => {
             let _ = app.emit_to("main", "menu://extract-to", ());
@@ -1517,6 +1629,8 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
+        // 条目拖到访达：插件把文件列表交给系统的拖拽会话
+        .plugin(tauri_plugin_drag::init())
         .manage(PendingOpen::default())
         .manage(Jobs::default())
         .manage(Conflicts::default())
@@ -1569,6 +1683,9 @@ pub fn run() {
             extract_archive,
             create_archive,
             resolve_archive_path,
+            verify_archive,
+            notification_permission,
+            open_notification_settings,
             cancel_job,
             pause_job,
             answer_conflict,

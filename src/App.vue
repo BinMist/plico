@@ -13,7 +13,8 @@ import KekaWindow from "./components/KekaWindow.vue";
 import PasswordDialog from "./components/PasswordDialog.vue";
 import ConflictDialog from "./components/ConflictDialog.vue";
 import UpdateDialog from "./components/UpdateDialog.vue";
-import { openBrowse, pickArchive, pickDirectory, pickFiles } from "./api";
+import { openBrowse, pickArchive, pickDirectory, pickFiles, verifyArchive } from "./api";
+import { basename } from "./types";
 import { usePrefsStore } from "./stores/prefs";
 import { isArchivePath, useTasksStore } from "./stores/tasks";
 import { useUpdateStore } from "./stores/update";
@@ -121,6 +122,17 @@ onMounted(async () => {
       listen("menu://open-archive", async () => {
         const path = await pickArchive();
         if (path) await tasks.extract(path);
+      }),
+      listen("menu://verify-archive", async () => {
+        const archive = await pickArchive();
+        if (!archive) return;
+        flash(t("verify.running", { name: basename(archive) }));
+        try {
+          const report = await verifyArchive(archive);
+          flash(t("verify.ok", { size: `${(report.bytes / 1024 / 1024).toFixed(1)} MB` }));
+        } catch (err) {
+          flash(t("verify.failed", { msg: err instanceof Error ? err.message : String(err) }));
+        }
       }),
       listen("menu://extract-to", async () => {
         const archive = await pickArchive();
