@@ -3172,6 +3172,7 @@ name = "plico-core"
 version = "0.3.0"
 dependencies = [
  "flate2",
+ "libc",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

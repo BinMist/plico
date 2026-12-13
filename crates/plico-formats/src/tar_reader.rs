@@ -3,8 +3,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use plico_core::{
-    resolve_target, write_entry_stream, ArchiveInfo, ArchiveReader, Entry, ExtractOptions,
-    ExtractReport, Format, PlicoError, Progress, Result,
+    apply_metadata, resolve_target, write_entry_stream, ArchiveInfo, ArchiveReader, DirStamps,
+    Entry, ExtractOptions, ExtractReport, Format, PlicoError, Progress, Result,
 };
 
 /// tar 外层是否有压缩。枚举而不是 bool，加新编码器时只补分支。
@@ -111,6 +111,7 @@ impl TarReader {
         should_cancel: &dyn Fn() -> bool,
     ) -> Result<ExtractReport> {
         let mut report = ExtractReport::default();
+        let mut dirs = DirStamps::default();
         let files_total = self
             .entries
             .iter()
@@ -130,10 +131,16 @@ impl TarReader {
             }
             let mut item = item.map_err(|e| PlicoError::Corrupt(e.to_string()))?;
             // header 借用的是 item，先把需要的字段取出来再放行可变借用
-            let (entry_type, declared, mode) = {
+            let (entry_type, declared, mode, mtime) = {
                 let header = item.header();
-                (header.entry_type(), header.size().unwrap_or(0), header.mode().ok())
+                (
+                    header.entry_type(),
+                    header.size().unwrap_or(0),
+                    header.mode().ok(),
+                    header.mtime().ok().map(|t| t as i64),
+                )
             };
+            let stamp_mode = if options.preserve_mode { mode } else { None };
 
             // 符号链接、硬链接、设备文件一律不还原：解压场景里它们几乎只用于逃逸
             if entry_type.is_symlink() || entry_type.is_hard_link() || entry_type.is_block_special()
@@ -153,15 +160,22 @@ impl TarReader {
             }
 
             if entry_type.is_dir() {
-                match resolve_target(&options.dest, &path, options.conflict) {
-                    Ok(Some(dir)) => std::fs::create_dir_all(&dir)?,
+                match resolve_target(
+                    &options.dest,
+                    &options.mapped(&path),
+                    plico_core::ConflictPolicy::Overwrite,
+                ) {
+                    Ok(Some(dir)) => {
+                        std::fs::create_dir_all(&dir)?;
+                        dirs.add(dir, stamp_mode, mtime);
+                    }
                     Ok(None) => report.skipped += 1,
                     Err(_) => report.unsafe_entries += 1,
                 }
                 continue;
             }
 
-            let target = match resolve_target(&options.dest, &path, options.conflict) {
+            let target = match resolve_target(&options.dest, &options.mapped(&path), options.conflict) {
                 Ok(Some(target)) => target,
                 Ok(None) => {
                     report.skipped += 1;
@@ -190,15 +204,11 @@ impl TarReader {
                 should_cancel,
             )?;
 
-            if options.preserve_mode {
-                if let Some(mode) = mode {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode));
-                }
-            }
+            apply_metadata(&target, stamp_mode, mtime);
             report.files += 1;
         }
 
+        dirs.finish();
         Ok(report)
     }
 

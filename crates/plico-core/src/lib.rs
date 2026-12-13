@@ -7,11 +7,13 @@ pub mod detect;
 pub mod entry;
 pub mod error;
 pub mod extract;
+pub mod meta;
 pub mod reader;
 
 pub use detect::{detect, Format};
 pub use entry::Entry;
 pub use error::{sanitize_entry_path, PlicoError, Result};
+pub use meta::{apply as apply_metadata, DirStamps};
 pub use extract::{
     resolve_target, unique_path, write_entry_stream, ConflictPolicy, ExtractOptions, ExtractReport,
     Progress,

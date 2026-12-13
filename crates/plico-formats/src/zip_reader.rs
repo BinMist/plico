@@ -2,9 +2,10 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use crate::zip_time::msdos_to_unix;
 use plico_core::{
-    resolve_target, write_entry_stream, ArchiveInfo, ArchiveReader, Entry, ExtractOptions,
-    ExtractReport, Format, PlicoError, Progress, Result,
+    apply_metadata, resolve_target, write_entry_stream, ArchiveInfo, ArchiveReader, DirStamps,
+    Entry, ExtractOptions, ExtractReport, Format, PlicoError, Progress, Result,
 };
 
 /// ZIP 读取器。
@@ -15,55 +16,6 @@ pub struct ZipReader {
     path: PathBuf,
     info: ArchiveInfo,
     entries: Vec<Entry>,
-}
-
-/// zip 的日期是 DOS 格式的"本地墙钟"，这里换算成 Unix 秒。
-///
-/// 先按 UTC 算出天数，再减去那一刻的系统时区偏移——不做这一步，国内用户
-/// 看到的修改时间会整体早 8 小时。
-fn msdos_to_unix(dt: zip::DateTime) -> Option<i64> {
-    if !dt.is_valid() {
-        return None;
-    }
-    let days = days_from_civil(
-        i64::from(dt.year()),
-        i64::from(dt.month()),
-        i64::from(dt.day()),
-    );
-    let local = days * 86_400
-        + i64::from(dt.hour()) * 3_600
-        + i64::from(dt.minute()) * 60
-        + i64::from(dt.second());
-    Some(local - local_offset(local))
-}
-
-/// Howard Hinnant 的 days_from_civil，避免为几行日期换算拉一个日期库。
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let yoe = year - era * 400;
-    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-#[cfg(unix)]
-fn local_offset(epoch: i64) -> i64 {
-    // SAFETY: localtime_r 只往我们给的 tm 里写，不碰全局缓冲
-    unsafe {
-        let stamp = epoch as libc::time_t;
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&stamp, &mut tm).is_null() {
-            0
-        } else {
-            tm.tm_gmtoff as i64
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn local_offset(_epoch: i64) -> i64 {
-    0
 }
 
 impl ZipReader {
@@ -109,6 +61,8 @@ impl ZipReader {
         }
 
         let mut report = ExtractReport::default();
+        // 目录的 mtime 会被写文件这个动作刷新，只能等全部写完再倒序回填
+        let mut dirs = DirStamps::default();
         let files_total = self
             .entries
             .iter()
@@ -134,6 +88,13 @@ impl ZipReader {
                 other => PlicoError::Corrupt(other.to_string()),
             })?;
             let normalized = normalize_name(&decode_name(entry.name_raw()));
+            // 元数据要在借用 entry 给流之前取出来
+            let stamp_mtime = entry.last_modified().and_then(msdos_to_unix);
+            let stamp_mode = if options.preserve_mode {
+                entry.unix_mode()
+            } else {
+                None
+            };
 
             if normalized.is_empty() {
                 continue;
@@ -145,15 +106,23 @@ impl ZipReader {
 
             if entry.is_dir() {
                 // 目录路径同样要过净化，否则 `../` 目录也能建到外面去
-                match resolve_target(&options.dest, &normalized, options.conflict) {
-                    Ok(Some(dir)) => std::fs::create_dir_all(&dir)?,
+                // 目录撞名只会合并，不改名：改名的是文件，否则子文件跟着跑错地方
+                match resolve_target(
+                    &options.dest,
+                    &options.mapped(&normalized),
+                    plico_core::ConflictPolicy::Overwrite,
+                ) {
+                    Ok(Some(dir)) => {
+                        std::fs::create_dir_all(&dir)?;
+                        dirs.add(dir, stamp_mode, stamp_mtime);
+                    }
                     Ok(None) => report.skipped += 1,
                     Err(_) => report.unsafe_entries += 1,
                 }
                 continue;
             }
 
-            let target = match resolve_target(&options.dest, &normalized, options.conflict) {
+            let target = match resolve_target(&options.dest, &options.mapped(&normalized), options.conflict) {
                 Ok(Some(target)) => target,
                 Ok(None) => {
                     report.skipped += 1;
@@ -183,6 +152,7 @@ impl ZipReader {
                 should_cancel,
             )?;
 
+            apply_metadata(&target, stamp_mode, stamp_mtime);
             report.files += 1;
             let _ = written;
             // 空文件没有数据块，上面的回调一次都不会进；每收一个条目补报一次，
@@ -196,6 +166,7 @@ impl ZipReader {
             });
         }
 
+        dirs.finish();
         Ok(report)
     }
 
@@ -337,17 +308,4 @@ fn normalize_name(raw: &str) -> String {
     let replaced = raw.replace('\\', "/");
     let without_dot = replaced.strip_prefix("./").unwrap_or(&replaced);
     without_dot.trim_end_matches('/').to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::days_from_civil;
-
-    /// 日期换算不引库，就得自己钉几个已知点
-    #[test]
-    fn civil_days_match_known_epochs() {
-        assert_eq!(days_from_civil(1970, 1, 1), 0);
-        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
-        assert_eq!(days_from_civil(2024, 12, 12), 20_069);
-    }
 }

@@ -7,6 +7,7 @@ mod sevenz_reader;
 mod stream_reader;
 mod tar_reader;
 mod zip_reader;
+mod zip_time;
 
 pub use create::{create, resolve_output_path, CreateOptions, CreateReport, OutputFormat, SymlinkPolicy};
 pub use rar_reader::RarReader;
@@ -140,8 +141,60 @@ pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Box<dyn
     }
 }
 
+/// 整包只有一个顶层目录、这个目录又和目标里已有的同名目录冲突时，
+/// 把根目录整体换成一个不冲突的名字，子条目跟着走。
+///
+/// 不这么做的话，目录条目会被改成 `x (1)`，而子文件仍按 `x/...` 落盘，
+/// 结果是空目录加一堆散落在原处的文件——比直接覆盖还糟。
+fn plan_root(entries: &[plico_core::Entry], options: &ExtractOptions) -> ExtractOptions {
+    let mut planned = options.clone();
+    planned.root_remap = None;
+    if options.conflict != plico_core::ConflictPolicy::Rename {
+        return planned;
+    }
+
+    let mut root: Option<&str> = None;
+    let mut has_child = false;
+    for entry in entries {
+        if entry.path.is_empty() {
+            continue;
+        }
+        let mut parts = entry.path.splitn(2, '/');
+        let head = parts.next().unwrap_or("");
+        // 顶层直接放文件的包没有「根目录」可言，不参与改名
+        if parts.next().is_some() {
+            has_child = true;
+        }
+        match root {
+            None => root = Some(head),
+            Some(current) if current == head => {}
+            Some(_) => return planned,
+        }
+    }
+    let Some(root) = root else {
+        return planned;
+    };
+    if !has_child {
+        return planned;
+    }
+    let target = options.dest.join(root);
+    if !target.exists() {
+        return planned;
+    }
+    // 空壳直接复用：上一次失败（密码打错、包损坏）会留下一串空目录，没有内容可撞
+    if target.is_dir() && is_empty_tree(&target, 0) {
+        return planned;
+    }
+
+    let renamed = plico_core::unique_path(&target);
+    if let Some(name) = renamed.file_name() {
+        planned.root_remap = Some((root.to_string(), name.to_string_lossy().to_string()));
+    }
+    planned
+}
+
 /// 流式解压入口。三种回调让调用方（CLI / GUI）各自决定进度怎么显示、
-/// 取消怎么触发，格式实现本身不关心这些。
+/// 取消怎么触发，格式实现本身不关心。
 pub fn extract(
     path: &Path,
     options: &ExtractOptions,
@@ -151,31 +204,65 @@ pub fn extract(
     let joined = materialize(path)?;
     let path = joined.as_path();
     match detect_format(path) {
-        Format::Zip => ZipReader::open(path)?.extract(options, on_progress, should_cancel),
-        Format::SevenZip => SevenZReader::open_with_password(path, options.password.as_deref())?
-            .extract(options, on_progress, should_cancel),
-        Format::Rar => RarReader::open_with_password(path, options.password.as_deref())?
-            .extract(options, on_progress, should_cancel),
-        Format::Tar => TarReader::open(path, Layer::None)?.extract(options, on_progress, should_cancel),
+        Format::Zip => {
+            let r = ZipReader::open(path)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
+        }
+        Format::SevenZip => {
+            let r = SevenZReader::open_with_password(path, options.password.as_deref())?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
+        }
+        Format::Rar => {
+            let r = RarReader::open_with_password(path, options.password.as_deref())?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
+        }
+        Format::Tar => {
+            let r = TarReader::open(path, Layer::None)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
+        }
         Format::TarGz => {
-            TarReader::open(path, Layer::Gzip)?.extract(options, on_progress, should_cancel)
+            let r = TarReader::open(path, Layer::Gzip)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
         }
         Format::TarBz2 => {
-            TarReader::open(path, Layer::Bzip2)?.extract(options, on_progress, should_cancel)
+            let r = TarReader::open(path, Layer::Bzip2)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
         }
-        Format::TarXz => TarReader::open(path, Layer::Xz)?.extract(options, on_progress, should_cancel),
+        Format::TarXz => {
+            let r = TarReader::open(path, Layer::Xz)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
+        }
         Format::TarZstd => {
-            TarReader::open(path, Layer::Zstd)?.extract(options, on_progress, should_cancel)
+            let r = TarReader::open(path, Layer::Zstd)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
         }
         Format::Gzip => {
-            StreamReader::open(path, Codec::Gzip)?.extract(options, on_progress, should_cancel)
+            let r = StreamReader::open(path, Codec::Gzip)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
         }
         Format::Bzip2 => {
-            StreamReader::open(path, Codec::Bzip2)?.extract(options, on_progress, should_cancel)
+            let r = StreamReader::open(path, Codec::Bzip2)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
         }
-        Format::Xz => StreamReader::open(path, Codec::Xz)?.extract(options, on_progress, should_cancel),
+        Format::Xz => {
+            let r = StreamReader::open(path, Codec::Xz)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
+        }
         Format::Zstd => {
-            StreamReader::open(path, Codec::Zstd)?.extract(options, on_progress, should_cancel)
+            let r = StreamReader::open(path, Codec::Zstd)?;
+            let o = plan_root(r.entries(), options);
+            r.extract(&o, on_progress, should_cancel)
         }
         other => Err(PlicoError::Unsupported(other.to_string())),
     }
@@ -209,4 +296,25 @@ pub fn verify(
         Format::Zstd => StreamReader::open(path, Codec::Zstd)?.verify(should_cancel),
         other => Err(PlicoError::Unsupported(other.to_string())),
     }
+}
+
+/// 整棵子树里一个文件都没有。只看到目录就继续往下，最多看 32 层防环。
+fn is_empty_tree(dir: &Path, depth: usize) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if !is_empty_tree(&path, depth + 1) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    true
 }

@@ -618,6 +618,7 @@ fn prepare_drag(
         preserve_mode: false,
         password,
         only: Some(entries.clone()),
+        root_remap: None,
     };
     plico_formats::extract(Path::new(&path), &options, &mut |_| {}, &|| false)
         .map_err(|err| err.to_string())?;
@@ -691,6 +692,7 @@ fn open_entry_externally(
         preserve_mode: false,
         password,
         only: Some(vec![entry.clone()]),
+        root_remap: None,
     };
     plico_formats::extract(
         Path::new(&path),
@@ -974,6 +976,7 @@ fn extract_archive(
             preserve_mode: true,
             password,
             only: only.clone(),
+        root_remap: None,
         };
         let gate = control.clone();
         let should_cancel = move || gate.should_stop();

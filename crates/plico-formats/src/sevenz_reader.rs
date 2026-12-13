@@ -3,8 +3,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use plico_core::{
-    resolve_target, write_entry_stream, ArchiveInfo, ArchiveReader, Entry, ExtractOptions,
-    ExtractReport, Format, PlicoError, Progress, Result,
+    apply_metadata, resolve_target, write_entry_stream, ArchiveInfo, ArchiveReader, DirStamps,
+    Entry, ExtractOptions, ExtractReport, Format, PlicoError, Progress, Result,
 };
 use sevenz_rust::{Password, SevenZArchiveEntry, SevenZReader as RawSevenZReader};
 
@@ -88,12 +88,16 @@ impl SevenZReader {
         on_progress: &mut dyn FnMut(Progress),
         should_cancel: &dyn Fn() -> bool,
     ) -> Result<ExtractReport> {
-        if self.locked {
+        if self.locked || (self.info.encrypted && options.password.is_none()) {
             return Err(PlicoError::PasswordRequired);
         }
         let mut archive = load(&self.path, options.password.as_deref())?;
 
         let mut report = ExtractReport::default();
+        let mut dirs = DirStamps::default();
+        // 本次新建的目录：解压失败（密码错、损坏）时要收回去，
+        // 否则下一次重试会撞上一堆半成品目录，解到 `docs (1)` 里去
+        let mut created: Vec<PathBuf> = Vec::new();
         let files_total = self
             .entries
             .iter()
@@ -115,13 +119,35 @@ impl SevenZReader {
                 return Ok(true);
             }
 
+            // 7z 的时间戳按 UTC 存，`to_unix_time` 直接给秒
+            let stamp_mtime = if file.has_last_modified_date {
+                Some(file.last_modified_date().to_unix_time() as i64)
+            } else {
+                None
+            };
+
+            let stamp_mode = if options.preserve_mode {
+                unix_mode_of(file)
+            } else {
+                None
+            };
+
             if file.is_directory() {
-                match resolve_target(&options.dest, &name, options.conflict) {
+                match resolve_target(
+                    &options.dest,
+                    &options.mapped(&name),
+                    plico_core::ConflictPolicy::Overwrite,
+                ) {
                     Ok(Some(dir)) => {
+                        let existed = dir.exists();
                         if let Err(err) = std::fs::create_dir_all(&dir) {
                             failure = Some(PlicoError::Io(err));
                             return Ok(false);
                         }
+                        if !existed {
+                            created.push(dir.clone());
+                        }
+                        dirs.add(dir, stamp_mode, stamp_mtime);
                     }
                     Ok(None) => report.skipped += 1,
                     Err(_) => report.unsafe_entries += 1,
@@ -129,7 +155,7 @@ impl SevenZReader {
                 return Ok(true);
             }
 
-            let target = match resolve_target(&options.dest, &name, options.conflict) {
+            let target = match resolve_target(&options.dest, &options.mapped(&name), options.conflict) {
                 Ok(Some(target)) => target,
                 Ok(None) => {
                     report.skipped += 1;
@@ -160,6 +186,7 @@ impl SevenZReader {
 
             match written {
                 Ok(_) => {
+                    apply_metadata(&target, stamp_mode, stamp_mtime);
                     report.files += 1;
                     Ok(true)
                 }
@@ -171,9 +198,38 @@ impl SevenZReader {
         });
 
         if let Some(err) = failure {
+            rollback_dirs(&created);
             return Err(hint_password(err, options.password.as_deref()));
         }
-        outcome.map_err(|err| hint_password(map_error(err), options.password.as_deref()))?;
+        if let Err(err) = outcome {
+            rollback_dirs(&created);
+            return Err(hint_password(map_error(err), options.password.as_deref()));
+        }
+
+        // 没有内容流的条目不会进 for_each_entries（空目录就是这种），
+        // 只能按条目表补一遍；放在解压成功之后，密码错时才不会留下空目录。
+        for entry in &self.entries {
+            if !entry.is_dir || !options.accepts(&entry.path) {
+                continue;
+            }
+            if let Ok(Some(dir)) = resolve_target(
+                &options.dest,
+                &options.mapped(&entry.path),
+                plico_core::ConflictPolicy::Overwrite,
+            ) {
+                let existed = dir.exists();
+                std::fs::create_dir_all(&dir)?;
+                if !existed {
+                    created.push(dir.clone());
+                }
+                dirs.add(
+                    dir,
+                    if options.preserve_mode { entry.mode } else { None },
+                    entry.mtime,
+                );
+            }
+        }
+        dirs.finish();
         Ok(report)
     }
 
@@ -394,5 +450,21 @@ fn map_error(err: sevenz_rust::Error) -> PlicoError {
             PlicoError::Corrupt(err.to_string())
         }
         other => PlicoError::Corrupt(other.to_string()),
+    }
+}
+
+/// 7-Zip 在 Unix 上打包时把 mode 放在 Windows 属性的高 16 位，
+/// 并用 0x8000 标出「这个属性里带 Unix 位」。
+fn unix_mode_of(file: &SevenZArchiveEntry) -> Option<u32> {
+    if !file.has_windows_attributes || file.windows_attributes & 0x8000 == 0 {
+        return None;
+    }
+    Some((file.windows_attributes >> 16) & 0o7777)
+}
+
+/// 把本次新建、仍然是空的目录从深到浅删掉；里面有别的东西就不动。
+fn rollback_dirs(created: &[PathBuf]) {
+    for dir in created.iter().rev() {
+        let _ = std::fs::remove_dir(dir);
     }
 }

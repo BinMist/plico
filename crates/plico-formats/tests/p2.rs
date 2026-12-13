@@ -238,8 +238,9 @@ fn create_roundtrips_through_reader() {
     extract(&archive, &ExtractOptions::new(&dest), &mut |_| {}, &|| false).unwrap();
     extract(&archive, &ExtractOptions::new(&dest), &mut |_| {}, &|| false).unwrap();
 
-    let second = dest.join("docs/a (1).txt");
-    assert!(second.exists(), "重复解压应留下 a (1).txt");
+    // 整包只有一个根目录，撞名时整体改名，文件不会散在原目录里
+    let second = dest.join("docs (1)/a.txt");
+    assert!(second.exists(), "重复解压应整体落到 docs (1)");
 
     // overwrite 策略下不产生副本
     let dest2 = dir.join("overwrite");
@@ -402,7 +403,12 @@ fn zip_password_roundtrip() {
 
     let reader = open(&archive).unwrap();
     assert!(reader.info().encrypted, "应识别为加密归档");
-    assert!(reader.entries().iter().all(|e| e.encrypted));
+    // 目录条目没有内容，zip 不给它加密；文件那条必须带加密标记
+    assert!(reader
+        .entries()
+        .iter()
+        .filter(|e| !e.is_dir)
+        .all(|e| e.encrypted));
 
     // 没给密码 / 给错密码都要明确失败，而不是写出一堆乱码
     let dest = dir.join("no-pwd");
@@ -477,7 +483,9 @@ fn split_archive_is_readable_without_manual_join() {
 
     // 直接打开第一段：条目数、列表、校验都要和整包一致
     let reader = open(&dir.join("big.zip.001")).unwrap();
-    assert_eq!(reader.info().entry_count, report.files);
+    // 条目表里多了目录条目，文件数才是 report.files
+    let files = reader.entries().iter().filter(|e| !e.is_dir).count();
+    assert_eq!(files, report.files);
     verify(&dir.join("big.zip.001"), None, &mut |_| {}, &|| false).unwrap();
 
     let dest = dir.join("unpacked");
@@ -519,7 +527,12 @@ fn skips_mac_junk_by_default() {
     assert_eq!(report.files, 1, "只应剩下 a.txt");
 
     let reader = open(&archive).unwrap();
-    let names: Vec<String> = reader.entries().iter().map(|e| e.path.clone()).collect();
+    let names: Vec<String> = reader
+        .entries()
+        .iter()
+        .filter(|e| !e.is_dir)
+        .map(|e| e.path.clone())
+        .collect();
     assert_eq!(names, vec!["data/a.txt".to_string()]);
 
     // 关掉开关就该原样收进去

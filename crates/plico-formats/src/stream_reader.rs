@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use bzip2::read::BzDecoder;
 use flate2::read::MultiGzDecoder;
 use plico_core::{
-    resolve_target, write_entry_stream, ArchiveInfo, ArchiveReader, Entry, ExtractOptions,
+    apply_metadata, resolve_target, write_entry_stream, ArchiveInfo, ArchiveReader, Entry, ExtractOptions,
     ExtractReport, Format, PlicoError, Progress, Result,
 };
 use xz2::read::XzDecoder;
@@ -79,7 +79,7 @@ impl StreamReader {
         if !options.accepts(&entry.path) {
             return Ok(report);
         }
-        let target = match resolve_target(&options.dest, &entry.path, options.conflict) {
+        let target = match resolve_target(&options.dest, &options.mapped(&entry.path), options.conflict) {
             Ok(Some(target)) => target,
             Ok(None) => {
                 report.skipped += 1;
@@ -111,6 +111,10 @@ impl StreamReader {
         );
         // 解压流中途失败要报出去，不能吞掉
         result?;
+        // gzip 头里带原始的修改时间，单文件解压能还原回去；其它编码器没这字段
+        if self.codec == Codec::Gzip {
+            apply_metadata(&target, None, gzip_mtime(&self.path));
+        }
         report.files = 1;
         Ok(report)
     }
@@ -207,4 +211,20 @@ fn inner_name(path: &Path, codec: Codec) -> String {
         return format!("{}.tar", &file_name[..file_name.len() - 4]);
     }
     format!("{file_name}.out")
+}
+
+/// 从 gzip 头里取 MTIME（偏移 4 起的 4 字节小端；0 表示未记录）。
+///
+/// 不解码，只读头 8 个字节——GzDecoder 不把 header 借给调用方，为这一个字段
+/// 换解码器不值当。
+fn gzip_mtime(path: &Path) -> Option<i64> {
+    use std::io::Read as _;
+    let mut head = [0u8; 8];
+    let mut file = File::open(path).ok()?;
+    file.read_exact(&mut head).ok()?;
+    if head[0] != 0x1f || head[1] != 0x8b || head[2] != 0x08 {
+        return None;
+    }
+    let secs = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+    (secs != 0).then_some(secs as i64)
 }

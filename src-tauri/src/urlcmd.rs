@@ -83,6 +83,7 @@ fn extract(params: &HashMap<String, String>, zh: bool) -> Result<String, String>
         preserve_mode: true,
         password: None,
         only: None,
+        root_remap: None,
     };
     let report = plico_formats::extract(&src, &options, &mut |_| {}, &|| false)
         .map_err(|err| {

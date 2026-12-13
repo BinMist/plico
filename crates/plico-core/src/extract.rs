@@ -25,6 +25,9 @@ pub struct ExtractOptions {
     ///
     /// “双击解压此项”走的就是这条路径，避免为了一个文件把整包重新扫一遍。
     pub only: Option<Vec<String>>,
+    /// 顶层目录改名映射。整包只有一个根目录、根目录又和目标撞名时用，
+    /// 否则会出现「目录被改成 x (1)，里面的文件还往 x 里塞」这种半吊子结果。
+    pub root_remap: Option<(String, String)>,
 }
 
 impl ExtractOptions {
@@ -35,6 +38,18 @@ impl ExtractOptions {
             preserve_mode: true,
             password: None,
             only: None,
+            root_remap: None,
+        }
+    }
+
+    /// 把归档内路径换成实际落盘路径（只有根目录被改名时才不一样）。
+    pub fn mapped(&self, name: &str) -> String {
+        let Some((from, to)) = &self.root_remap else {
+            return name.to_string();
+        };
+        match name.strip_prefix(from.as_str()) {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{to}{rest}"),
+            _ => name.to_string(),
         }
     }
 

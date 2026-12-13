@@ -201,6 +201,8 @@ struct Candidate {
     source: PathBuf,
     mode: u32,
     mtime: Option<u64>,
+    /// 目录条目：只占位不读内容，但空目录全靠它才留得下来
+    is_dir: bool,
 }
 
 /// 创建归档。
@@ -365,7 +367,16 @@ fn write_stream(
     // 只靠 drop 会留下「incomplete frame」，解压时直接报错。
     match options.format {
         OutputFormat::Gz => {
-            let mut sink = GzEncoder::new(File::create(&archive)?, Compression::new(level));
+            // 头里的 MTIME 写源文件的时间，解压时能原样还原；不写就是 0，等于丢掉
+            let stamp = fs::metadata(source)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as u32)
+                .unwrap_or(0);
+            let mut sink = flate2::GzBuilder::new()
+                .mtime(stamp)
+                .write(File::create(&archive)?, Compression::new(level));
             copy_into(&mut reader, &mut sink, &archive, total, &name, on_progress, should_cancel)?;
             let _ = sink.finish()?;
         }
@@ -468,7 +479,7 @@ fn create_one(
     }
 
     let bytes_total: u64 = candidates.iter().map(|c| size_of(&c.source)).sum();
-    let files_total = candidates.len();
+    let files_total = candidates.iter().filter(|c| !c.is_dir).count();
 
     if let Some(parent) = archive.parent() {
         if !parent.as_os_str().is_empty() {
@@ -680,12 +691,27 @@ fn write_zip(
         let mut opts = zip::write::SimpleFileOptions::default()
             .compression_method(method)
             .large_file(true);
+        // 不带时间的话 zip 里每条都是库默认的 1980-01-01，解出来全一样
+        if let Some(dt) = item.mtime.and_then(|secs| crate::zip_time::unix_to_msdos(secs as i64)) {
+            opts = opts.last_modified_time(dt);
+        }
         if options.preserve_mode {
             opts = opts.unix_permissions(item.mode);
         }
         if let Some(password) = options.password.as_deref().filter(|p| !p.is_empty()) {
             // AES-256 是 zip 里唯一还算安全的选项；ZipCrypto 已可被明文攻击，不再提供
             opts = opts.with_aes_encryption(zip::AesMode::Aes256, password);
+        }
+
+        if item.is_dir {
+            opts = opts.last_modified_time(
+                item.mtime
+                    .and_then(|secs| crate::zip_time::unix_to_msdos(secs as i64))
+                    .unwrap_or(zip::DateTime::default()),
+            );
+            zip.add_directory(format!("{}/", item.name), opts)
+                .map_err(|e| PlicoError::Other(e.to_string()))?;
+            continue;
         }
 
         zip.start_file(&item.name, opts)
@@ -753,6 +779,16 @@ fn write_7z(
 
         let mut entry =
             sevenz_rust::SevenZArchiveEntry::from_path(&item.source, item.name.clone());
+        if item.is_dir {
+            // 目录条目没有内容流，只留个空壳占位
+            entry.has_stream = false;
+            entry.size = 0;
+            entry.is_directory = true;
+            writer
+                .push_archive_entry::<&[u8]>(entry, None)
+                .map_err(map)?;
+            continue;
+        }
         entry.has_stream = true;
         entry.size = size_of(&item.source);
 
@@ -896,6 +932,19 @@ fn append_all<W: Write>(
             return Err(PlicoError::Cancelled);
         }
 
+        if item.is_dir {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Directory);
+            header.set_size(0);
+            header.set_mode(if options.preserve_mode { item.mode } else { 0o755 });
+            header.set_mtime(item.mtime.unwrap_or(0));
+            header.set_cksum();
+            builder
+                .append_data(&mut header, format!("{}/", item.name), std::io::empty())
+                .map_err(PlicoError::Io)?;
+            continue;
+        }
+
         let mut header = tar::Header::new_gnu();
         header.set_size(size_of(&item.source));
         header.set_mode(if options.preserve_mode { item.mode } else { 0o644 });
@@ -1008,6 +1057,17 @@ fn collect(
                 return Ok(());
             }
         }
+        // 先把目录本身写成一个条目：空目录否则会整个消失，目录的 mtime 也没处存
+        out.push(Candidate {
+            name: name.to_string(),
+            source: path.to_path_buf(),
+            mode: unix_mode(&meta),
+            mtime: meta.modified().ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs()),
+            is_dir: true,
+        });
+
         let mut children: Vec<_> = fs::read_dir(path)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         children.sort_by_key(|entry| entry.file_name());
@@ -1047,6 +1107,7 @@ fn collect(
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs()),
+        is_dir: false,
     });
     Ok(())
 }
