@@ -248,10 +248,15 @@ fn collect_outputs(archive: &Path) -> Vec<PathBuf> {
     let Some(dir) = archive.parent() else {
         return vec![archive.to_path_buf()];
     };
-    let Some(stem) = archive.file_name().map(|s| s.to_string_lossy().to_string()) else {
+    let Some(file_name) = archive.file_name().map(|s| s.to_string_lossy().to_string()) else {
         return vec![archive.to_path_buf()];
     };
-    let prefix = format!("{stem}.part");
+    // rar 分卷按「去掉 .rar 的基名」取名：x.rar → x.part1.rar
+    let base = file_name
+        .strip_suffix(".rar")
+        .or_else(|| file_name.strip_suffix(".RAR"))
+        .unwrap_or(&file_name);
+    let prefix = format!("{base}.part");
     let mut list: Vec<PathBuf> = match fs::read_dir(dir) {
         Ok(entries) => entries
             .filter_map(|entry| entry.ok())

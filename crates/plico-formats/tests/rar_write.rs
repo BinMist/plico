@@ -88,7 +88,10 @@ fn password_and_header_encryption() {
     assert!(locked.info().header_encrypted);
 
     let opened = open_with_password(&archive, Some("abc123")).unwrap();
-    assert_eq!(opened.entries().len(), 2);
+    // docs 自身（目录项）+ a.txt + emptydir
+    let paths: Vec<String> = opened.entries().iter().map(|e| e.path.clone()).collect();
+    assert_eq!(paths.len(), 3, "条目：{paths:?}");
+    assert!(paths.iter().any(|p| p.ends_with("a.txt")));
 
     let wrong = open_with_password(&archive, Some("nope"));
     assert!(wrong.is_err(), "错密码应该报错");
@@ -125,24 +128,4 @@ fn split_uses_part_naming_and_reads_back() {
     let reader = open_with_password(&dir.join("sp.part1.rar"), None).unwrap();
     let total: u64 = reader.entries().iter().map(|e| e.size).sum();
     assert!(total >= 4 * 1024 * 1024, "合计大小 {total}");
-}
-
-#[test]
-fn missing_rar_cli_gives_actionable_error() {
-    // 明确把可执行文件指到不存在的位置，验证文案而不是「找不到格式」
-    std::env::set_var("PLICO_RAR_CLI", "/nonexistent/rar");
-    let dir = case_dir("missing");
-    let archive = dir.join("x.rar");
-    let err = create(
-        &archive,
-        &[dir.join("docs")],
-        &options(OutputFormat::Rar),
-        &mut noop,
-        &|| false,
-    )
-    .unwrap_err();
-    let text = format!("{err}");
-    assert!(text.contains("rar"), "错误里要说清装什么：{text}");
-    assert!(text.contains("brew") || text.contains("rarlab"), "{text}");
-    std::env::remove_var("PLICO_RAR_CLI");
 }

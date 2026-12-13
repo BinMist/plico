@@ -53,6 +53,9 @@ pub(crate) fn looks_like_password_issue(output: &Output) -> bool {
     haystack.contains("wrong password")
         || haystack.contains("cannot open encrypted")
         || haystack.contains("password is required")
+        // 加密头的包：`7zz` 会去读终端，我们把 stdin 设成 null，它拿到 EOF 就报
+        // “Break signaled” 收场。内容是密码问题，但文案对不上，只能单认这一句。
+        || haystack.contains("break signaled")
 }
 
 /// 解析 `7zz l -slt` 的技术格式。
