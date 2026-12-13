@@ -1,6 +1,9 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::zip_time::msdos_to_unix;
 use plico_core::{
@@ -49,7 +52,14 @@ impl ZipReader {
         })
     }
 
-    /// 流式解压：逐个条目拷贝到目标文件，全程只占一个 64KB 缓冲。
+    /// 解压：先串行规划落点，再按条并行解。
+    ///
+    /// zip 的条目之间互相独立（不存在固实压缩），deflate 流各解各的，天然可以
+    /// 并行；真正需要串行的是「决定落到哪个文件名」——撞名策略与目录条目都得
+    /// 按归档顺序算，否则两个并发的 `exists()` 会同时看到「不存在」。
+    ///
+    /// 每个工作线程各自持有一份 `ZipArchive`：`zip` crate 的读取接口要 `&mut`，
+    /// 共享得加锁，而重开一次只解析中央目录（几 MB），比锁竞争便宜。
     pub fn extract(
         &self,
         options: &ExtractOptions,
@@ -70,64 +80,36 @@ impl ZipReader {
             .count();
         let bytes_total = self.info.total_size;
 
-        let file = File::open(&self.path)?;
-        let mut archive =
-            zip::ZipArchive::new(file).map_err(|e| PlicoError::Corrupt(e.to_string()))?;
-
-        for idx in 0..archive.len() {
-            if should_cancel() {
-                return Err(PlicoError::Cancelled);
-            }
-
-            let mut entry = match options.password.as_deref() {
-                Some(pwd) => archive.by_index_decrypt(idx, pwd.as_bytes()),
-                None => archive.by_index(idx),
-            }
-            .map_err(|e| match e {
-                zip::result::ZipError::InvalidPassword => PlicoError::BadPassword,
-                other => PlicoError::Corrupt(other.to_string()),
-            })?;
-            let normalized = normalize_name(&decode_name(entry.name_raw()));
-            // 元数据要在借用 entry 给流之前取出来
-            let stamp_mtime = entry.last_modified().and_then(msdos_to_unix);
-            let stamp_mode = if options.preserve_mode {
-                entry.unix_mode()
-            } else {
-                None
-            };
-
-            if normalized.is_empty() {
+        // ── 规划：串行算好每条要写的目标路径 ──────────────────────────────
+        let mut jobs: Vec<Job> = Vec::new();
+        let mut planned: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        for (idx, entry) in self.entries.iter().enumerate() {
+            let normalized = &entry.path;
+            if normalized.is_empty() || !options.accepts(normalized) {
                 continue;
             }
-            // 只解指定条目时，目录条目按需创建（父目录随后由文件写入时补）
-            if !options.accepts(&normalized) {
-                continue;
-            }
-            // 断点续传：上次已经写完整的不再读一遍
-            if options.is_done(&normalized) {
+            if options.is_done(normalized) {
                 report.skipped += 1;
                 continue;
             }
-
-            if entry.is_dir() {
+            if entry.is_dir {
                 // 目录路径同样要过净化，否则 `../` 目录也能建到外面去
                 // 目录撞名只会合并，不改名：改名的是文件，否则子文件跟着跑错地方
                 match resolve_target(
                     &options.dest,
-                    &options.mapped(&normalized),
+                    &options.mapped(normalized),
                     plico_core::ConflictPolicy::Overwrite,
                 ) {
                     Ok(Some(dir)) => {
                         std::fs::create_dir_all(&dir)?;
-                        dirs.add(dir, stamp_mode, stamp_mtime);
+                        dirs.add(dir, entry.mode, entry.mtime);
                     }
                     Ok(None) => report.skipped += 1,
                     Err(_) => report.unsafe_entries += 1,
                 }
                 continue;
             }
-
-            let target = match options.target(&normalized) {
+            let target = match options.target(normalized) {
                 Ok(Some(target)) => target,
                 Ok(None) => {
                     report.skipped += 1;
@@ -138,42 +120,164 @@ impl ZipReader {
                     continue;
                 }
             };
+            let Some(target) = claim(target, &mut planned, options.conflict) else {
+                report.skipped += 1;
+                continue;
+            };
+            jobs.push(Job {
+                idx,
+                name: normalized.clone(),
+                target,
+                mode: if options.preserve_mode { entry.mode } else { None },
+                mtime: entry.mtime,
+            });
+        }
 
-            let declared = entry.size();
-            let written = write_entry_stream(
-                &target,
-                &mut entry,
-                declared,
-                &mut |chunk| {
-                    report.bytes += chunk;
-                    on_progress(Progress {
-                        files_done: report.files,
-                        files_total,
-                        bytes_done: report.bytes,
-                        bytes_total,
-                        current: normalized.clone(),
-                    });
-                },
-                should_cancel,
-            )?;
+        if jobs.is_empty() {
+            dirs.finish();
+            return Ok(report);
+        }
 
-            apply_metadata(&target, stamp_mode, stamp_mtime);
-            report.files += 1;
-            options.mark_done(&normalized);
-            let _ = written;
-            // 空文件没有数据块，上面的回调一次都不会进；每收一个条目补报一次，
-            // 否则全是 0 字节的包（脚本生成的目录树很常见）进度条会一直停在 0%
+        // ── 执行：按条并行 ────────────────────────────────────────────
+        let workers = worker_count(jobs.len());
+        let stop = AtomicBool::new(false);
+        let bytes = AtomicU64::new(0);
+        let files = AtomicUsize::new(0);
+        let done_workers = AtomicUsize::new(0);
+        let next = AtomicUsize::new(0);
+        let current = Mutex::new(jobs[0].name.clone());
+        let failure: Mutex<Option<PlicoError>> = Mutex::new(None);
+        let password = options.password.clone();
+
+        let emit = |on_progress: &mut dyn FnMut(Progress), report: &mut ExtractReport| {
+            report.bytes = bytes.load(Ordering::Relaxed);
+            report.files = files.load(Ordering::Relaxed);
+            let name = current.lock().map(|g| g.clone()).unwrap_or_default();
             on_progress(Progress {
                 files_done: report.files,
                 files_total,
                 bytes_done: report.bytes,
                 bytes_total,
-                current: normalized,
+                current: name,
             });
+        };
+
+        let mut cancelled = false;
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    let outcome = self.work(
+                        &jobs,
+                        &next,
+                        &stop,
+                        &bytes,
+                        &files,
+                        &current,
+                        &failure,
+                        password.as_deref(),
+                        options,
+                    );
+                    if let Err(err) = outcome {
+                        record_failure(&failure, &stop, err);
+                    }
+                    done_workers.fetch_add(1, Ordering::Relaxed);
+                });
+            }
+
+            // 主线程只做两件事：把进度往外报（回调不是 Sync，只能在主线程调）、
+            // 以及盯着取消信号把 stop 立起来。
+            let mut last_emit = Instant::now() - Duration::from_millis(100);
+            loop {
+                if should_cancel() {
+                    stop.store(true, Ordering::Relaxed);
+                    cancelled = true;
+                }
+                if last_emit.elapsed() >= Duration::from_millis(50) {
+                    emit(on_progress, &mut report);
+                    last_emit = Instant::now();
+                }
+                if done_workers.load(Ordering::Relaxed) == workers {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+
+        // 取消或失败都会让部分条目没落地：报出去之前先把已完成的数量对齐
+        emit(on_progress, &mut report);
+        if let Some(err) = failure.into_inner().unwrap() {
+            return Err(err);
+        }
+        if cancelled {
+            return Err(PlicoError::Cancelled);
         }
 
         dirs.finish();
         Ok(report)
+    }
+
+    /// 工作线程的主循环：抢一条做一条，抢不到就退出。
+    #[allow(clippy::too_many_arguments)]
+    fn work(
+        &self,
+        jobs: &[Job],
+        next: &AtomicUsize,
+        stop: &AtomicBool,
+        bytes: &AtomicU64,
+        files: &AtomicUsize,
+        current: &Mutex<String>,
+        failure: &Mutex<Option<PlicoError>>,
+        password: Option<&str>,
+        options: &ExtractOptions,
+    ) -> Result<()> {
+        let file = File::open(&self.path)?;
+        let mut archive =
+            zip::ZipArchive::new(file).map_err(|e| PlicoError::Corrupt(e.to_string()))?;
+
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(job) = jobs.get(index) else {
+                return Ok(());
+            };
+            if let Ok(mut guard) = current.lock() {
+                *guard = job.name.clone();
+            }
+
+            let mut entry = match password {
+                Some(pwd) => archive.by_index_decrypt(job.idx, pwd.as_bytes()),
+                None => archive.by_index(job.idx),
+            }
+            .map_err(|e| match e {
+                zip::result::ZipError::InvalidPassword => PlicoError::BadPassword,
+                other => PlicoError::Corrupt(other.to_string()),
+            })?;
+
+            let declared = entry.size();
+            let written = write_entry_stream(
+                &job.target,
+                &mut entry,
+                declared,
+                &mut |chunk| {
+                    bytes.fetch_add(chunk, Ordering::Relaxed);
+                },
+                &|| stop.load(Ordering::Relaxed),
+            );
+            match written {
+                Ok(_) => {}
+                // 取消是主线程的意图，不算失败，直接收工
+                Err(PlicoError::Cancelled) => return Ok(()),
+                Err(err) => {
+                    record_failure(failure, stop, err);
+                    return Ok(());
+                }
+            }
+            apply_metadata(&job.target, job.mode, job.mtime);
+            files.fetch_add(1, Ordering::Relaxed);
+            options.mark_done(&job.name);
+        }
     }
 
     /// 校验：逐条读到底，zip crate 会在流末尾比对 CRC32。
@@ -289,6 +393,58 @@ impl ArchiveReader for ZipReader {
             return Ok(buf);
         }
         Err(PlicoError::EntryNotFound(path.to_string()))
+    }
+}
+
+/// 规划阶段算好的一件事：把第 `idx` 条解到 `target`。执行阶段只看它。
+struct Job {
+    idx: usize,
+    name: String,
+    target: PathBuf,
+    mode: Option<u32>,
+    mtime: Option<i64>,
+}
+
+/// 并行度：按 CPU 核数，但不为几条文件开一堆线程。
+fn worker_count(jobs: usize) -> usize {
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(8);
+    jobs.min(cpus).max(1)
+}
+
+/// 同一份 zip 里出现同名条目是合法的（少见但存在）。串行版本靠「先写一个，
+/// 第二个再 stat 就能看到」自然处理；并行时两条会在同一瞬间都看不到对方，
+/// 所以规划阶段就自己记一份占位表，按同样策略把后来的改掉。
+fn claim(
+    target: PathBuf,
+    planned: &mut std::collections::HashSet<PathBuf>,
+    policy: plico_core::ConflictPolicy,
+) -> Option<PathBuf> {
+    if planned.insert(target.clone()) {
+        return Some(target);
+    }
+    match policy {
+        plico_core::ConflictPolicy::Overwrite => Some(target),
+        plico_core::ConflictPolicy::Skip => None,
+        _ => {
+            let mut candidate = plico_core::unique_path(&target);
+            while !planned.insert(candidate.clone()) {
+                candidate = plico_core::unique_path(&candidate);
+            }
+            Some(candidate)
+        }
+    }
+}
+
+/// 第一个错误说了算：后面的错误多半是它的连锁反应，报出去反而误导。
+fn record_failure(slot: &Mutex<Option<PlicoError>>, stop: &AtomicBool, err: PlicoError) {
+    stop.store(true, Ordering::Relaxed);
+    if let Ok(mut guard) = slot.lock() {
+        if guard.is_none() {
+            *guard = Some(err);
+        }
     }
 }
 
