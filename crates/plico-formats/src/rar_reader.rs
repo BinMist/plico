@@ -9,12 +9,12 @@
 //! 所以这里只有读取，没有写入。Plico 是用子进程调 `7zz`，不链接它的代码。
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use plico_core::{
-    sanitize_entry_path, write_entry_stream, ArchiveInfo, ArchiveReader, Entry,
+    ArchiveInfo, ArchiveReader, Entry,
     ExtractOptions, ExtractReport, Format, PlicoError, Progress, Result,
 };
 
@@ -250,188 +250,39 @@ impl RarReader {
 
         // 交给 7zz 一次解到暂存目录：RAR 常是 solid 的，逐条起进程会反复重解同一段。
         // 真正落盘仍由 plico-core 完成（路径净化 + 冲突策略都在那一步）。
-        let stage = options
-            .dest
-            .join(format!(".plico-rar-{}-{}", std::process::id(), now_millis()));
+        let stage = crate::stage::stage_dir(options, "rar");
         std::fs::create_dir_all(&stage)?;
 
         let mut report = ExtractReport::default();
-        let outcome = self.stage_extract(&stage, options, on_progress, should_cancel, bytes_total);
+        let cli = cli()?;
+        let outcome = crate::stage::stage_extract(
+            &cli,
+            &self.path,
+            &stage,
+            options.only.as_ref(),
+            options.password.as_deref(),
+            bytes_total,
+            on_progress,
+            should_cancel,
+        );
 
         if outcome.is_ok() && !should_cancel() {
-            match self.merge(&stage, options, &mut report, on_progress, should_cancel, files_total, bytes_total) {
-                Ok(()) => {}
-                Err(err) => {
-                    let _ = std::fs::remove_dir_all(&stage);
-                    return Err(err);
-                }
+            if let Err(err) = crate::stage::merge_stage(
+                &stage,
+                options,
+                &mut report,
+                on_progress,
+                should_cancel,
+                files_total,
+                bytes_total,
+            ) {
+                let _ = std::fs::remove_dir_all(&stage);
+                return Err(err);
             }
         }
         let _ = std::fs::remove_dir_all(&stage);
         outcome?;
         Ok(report)
-    }
-
-    /// 把整包（或选中的那几条）解到暂存目录，进度按 7zz 的百分比折算。
-    fn stage_extract(
-        &self,
-        stage: &Path,
-        options: &ExtractOptions,
-        on_progress: &mut dyn FnMut(Progress),
-        should_cancel: &dyn Fn() -> bool,
-        bytes_total: u64,
-    ) -> Result<()> {
-        let cli = cli()?;
-        let mut command = Command::new(&cli);
-        command
-            .arg("x")
-            .arg("-y")
-            .arg(format!("-o{}", stage.to_string_lossy()))
-            .arg("-bsp1");
-        if options.password.is_some() {
-            command.arg("-p");
-        }
-        command.arg(&self.path);
-        if let Some(only) = &options.only {
-            for path in only {
-                command.arg(path);
-            }
-        }
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = command.spawn().map_err(PlicoError::Io)?;
-        if let (Some(mut stdin), Some(secret)) = (child.stdin.take(), options.password.as_deref()) {
-            let _ = writeln!(stdin, "{secret}");
-        }
-
-        let mut stderr = BufReader::new(child.stderr.take().ok_or_else(|| {
-            PlicoError::Other("7zz 没有可读的输出".to_string())
-        })?);
-        let mut line = String::new();
-        let mut cancelled = false;
-        while stderr.read_line(&mut line).map_err(PlicoError::Io)? > 0 {
-            if should_cancel() {
-                let _ = child.kill();
-                cancelled = true;
-                break;
-            }
-            if let Some(pct) = parse_percent(line.as_bytes()) {
-                on_progress(Progress {
-                    files_done: 0,
-                    files_total: 0,
-                    bytes_done: pct.saturating_mul(bytes_total) / 100,
-                    bytes_total,
-                    current: String::new(),
-                });
-            }
-            line.clear();
-        }
-
-        let status = child.wait().map_err(PlicoError::Io)?;
-        if cancelled {
-            return Err(PlicoError::Cancelled);
-        }
-        if !status.success() {
-            // 密码错时 7zz 退出码也是 2，靠文案区分
-            return Err(PlicoError::Corrupt(
-                "7zz 解压失败：密码不对或归档损坏".to_string(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// 把暂存目录里的文件按冲突策略搬到目标目录。
-    fn merge(
-        &self,
-        stage: &Path,
-        options: &ExtractOptions,
-        report: &mut ExtractReport,
-        on_progress: &mut dyn FnMut(Progress),
-        should_cancel: &dyn Fn() -> bool,
-        files_total: usize,
-        bytes_total: u64,
-    ) -> Result<()> {
-        let mut stack = vec![stage.to_path_buf()];
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        let mut files: Vec<PathBuf> = Vec::new();
-        while let Some(dir) = stack.pop() {
-            for item in std::fs::read_dir(&dir)? {
-                let item = item?;
-                let path = item.path();
-                if item.file_type()?.is_dir() {
-                    dirs.push(path.clone());
-                    stack.push(path);
-                } else {
-                    files.push(path);
-                }
-            }
-        }
-        // 目录先建，空目录才不会丢
-        for dir in &dirs {
-            let rel = relative(stage, dir);
-            match options.target(&rel) {
-                Ok(Some(target)) => {
-                    let _ = std::fs::create_dir_all(&target);
-                }
-                Ok(None) => {}
-                Err(_) => report.unsafe_entries += 1,
-            }
-        }
-
-        for path in files {
-            if should_cancel() {
-                return Err(PlicoError::Cancelled);
-            }
-            let rel = relative(stage, &path);
-            if sanitize_entry_path(&rel).is_err() {
-                report.unsafe_entries += 1;
-                continue;
-            }
-            if !options.accepts(&rel) {
-                continue;
-            }
-            // 断点续传：上次已经落盘的条目不再搬一次
-            if options.is_done(&rel) {
-                report.skipped += 1;
-                continue;
-            }
-            let target = match options.target(&rel) {
-                Ok(Some(target)) => target,
-                Ok(None) => {
-                    report.skipped += 1;
-                    continue;
-                }
-                Err(_) => {
-                    report.unsafe_entries += 1;
-                    continue;
-                }
-            };
-            let mut input = std::fs::File::open(&path)?;
-            let size = input.metadata().map(|m| m.len()).unwrap_or(0);
-            let name = rel.clone();
-            write_entry_stream(
-                &target,
-                &mut input,
-                size,
-                &mut |chunk| {
-                    report.bytes += chunk;
-                    on_progress(Progress {
-                        files_done: report.files,
-                        files_total,
-                        bytes_done: report.bytes,
-                        bytes_total,
-                        current: name.clone(),
-                    });
-                },
-                should_cancel,
-            )?;
-            report.files += 1;
-            options.mark_done(&name);
-        }
-        Ok(())
     }
 
     pub fn verify(&self, password: Option<&str>, should_cancel: &dyn Fn() -> bool) -> Result<u64> {
@@ -522,33 +373,10 @@ impl ArchiveReader for RarReader {
     }
 }
 
-fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/"))
-}
-
-fn now_millis() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0)
-}
-
-/// 7zz 的进度行形如 ` 42% 12 - file.txt`，取前面的百分比。
-fn parse_percent(line: &[u8]) -> Option<u64> {
-    let text = String::from_utf8_lossy(line);
-    let trimmed = text.trim_start();
-    let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() || !trimmed[digits.len()..].starts_with('%') {
-        return None;
-    }
-    digits.parse().ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stage::{parse_percent, relative};
     use plico_core::ConflictPolicy;
 
     /// 真实 `7zz l -slt` 输出的一段（路径已脱敏）。

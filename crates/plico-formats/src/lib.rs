@@ -4,6 +4,7 @@ mod create;
 mod rar_reader;
 mod sevenzip_cli;
 mod sevenz_reader;
+mod stage;
 mod stream_reader;
 mod tar_reader;
 mod zip_reader;

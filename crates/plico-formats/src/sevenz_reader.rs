@@ -3,8 +3,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use plico_core::{
-    apply_metadata, resolve_target, write_entry_stream, ArchiveInfo, ArchiveReader, DirStamps,
-    Entry, ExtractOptions, ExtractReport, Format, PlicoError, Progress, Result,
+    apply_metadata, resolve_target, sanitize_entry_path, write_entry_stream, ArchiveInfo,
+    ArchiveReader, DirStamps, Entry, ExtractOptions, ExtractReport, Format, PlicoError, Progress,
+    Result,
 };
 use sevenz_rust::{Password, SevenZArchiveEntry, SevenZReader as RawSevenZReader};
 
@@ -91,6 +92,181 @@ impl SevenZReader {
         if self.locked || (self.info.encrypted && options.password.is_none()) {
             return Err(PlicoError::PasswordRequired);
         }
+        // 有 7zz 就交给它：7z 的 LZMA/LZMA2 解码是纯 CPU 活，7zz 按块开线程，
+        // 单线程的 sevenz-rust 在同样物料上慢约 4 倍。拿不到二进制时退回纯 Rust，
+        // 保证「没有随包二进制」的场景仍然能解。
+        if let Some(cli) = crate::sevenzip_cli::find_7zz() {
+            return self.extract_via_cli(&cli, options, on_progress, should_cancel);
+        }
+        self.extract_rust(options, on_progress, should_cancel)
+    }
+
+    /// 走 7zz 的解压。
+    ///
+    /// 两条路：目标目录里不可能有同名文件时**直接解到目标**（省一份暂存体积、
+    /// 少一次搬运）；可能有冲突、只解部分条目、或要续传记账时，先解到暂存再
+    /// 按策略搬——路径降级与冲突处理仍全在 plico-core，行为与纯 Rust 路径一致。
+    fn extract_via_cli(
+        &self,
+        cli: &Path,
+        options: &ExtractOptions,
+        on_progress: &mut dyn FnMut(Progress),
+        should_cancel: &dyn Fn() -> bool,
+    ) -> Result<ExtractReport> {
+        let files_total = self
+            .entries
+            .iter()
+            .filter(|e| !e.is_dir && options.accepts(&e.path))
+            .count();
+        let bytes_total: u64 = self
+            .entries
+            .iter()
+            .filter(|e| !e.is_dir && options.accepts(&e.path))
+            .map(|e| e.size)
+            .sum();
+
+        if self.can_extract_directly(options) {
+            std::fs::create_dir_all(&options.dest)?;
+            // 直解是 7zz 一个进程写完的，中途取消/出错会留下半截文件。
+            // 先记下「这次之前不存在的顶层项」，失败时整棵收回去，
+            // 免得下次重来撞上一堆半成品。
+            let created: Vec<PathBuf> = self
+                .entries
+                .iter()
+                .filter_map(|e| e.path.split('/').next())
+                .filter(|name| !name.is_empty())
+                .map(|name| options.dest.join(name))
+                .filter(|path| !path.exists())
+                .collect();
+
+            let outcome = crate::stage::stage_extract(
+                cli,
+                &self.path,
+                &options.dest,
+                None,
+                options.password.as_deref(),
+                bytes_total,
+                on_progress,
+                should_cancel,
+            );
+            if let Err(err) = outcome {
+                for path in &created {
+                    if path.is_dir() {
+                        let _ = std::fs::remove_dir_all(path);
+                    } else {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+                return Err(err);
+            }
+
+            // 7zz 不建「只有目录项、没有文件」的空目录，这里按条目表补一遍；
+            // 目录的 mtime 也会被写入子文件顶掉，统一放到最后倒序套回去
+            let mut dirs = DirStamps::default();
+            for entry in self.entries.iter() {
+                if !entry.is_dir || !options.accepts(&entry.path) {
+                    continue;
+                }
+                let Ok(rel) = sanitize_entry_path(&options.mapped(&entry.path)) else {
+                    continue;
+                };
+                let target = options.dest.join(rel);
+                std::fs::create_dir_all(&target)?;
+                dirs.add(
+                    target,
+                    if options.preserve_mode { entry.mode } else { None },
+                    entry.mtime,
+                );
+            }
+            dirs.finish();
+
+            // 直解没有逐条写的时机，收尾一次性记账：整包成功后才算写完
+            for entry in self.entries.iter() {
+                if !entry.is_dir && options.accepts(&entry.path) {
+                    options.mark_done(&entry.path);
+                }
+            }
+            on_progress(Progress {
+                files_done: files_total,
+                files_total,
+                bytes_done: bytes_total,
+                bytes_total,
+                current: String::new(),
+            });
+            return Ok(ExtractReport {
+                files: files_total,
+                bytes: bytes_total,
+                skipped: 0,
+                unsafe_entries: 0,
+            });
+        }
+
+        let stage = crate::stage::stage_dir(options, "7z");
+        std::fs::create_dir_all(&stage)?;
+        let mut report = ExtractReport::default();
+        let outcome = crate::stage::stage_extract(
+            cli,
+            &self.path,
+            &stage,
+            options.only.as_ref(),
+            options.password.as_deref(),
+            bytes_total,
+            on_progress,
+            should_cancel,
+        );
+        if outcome.is_ok() && !should_cancel() {
+            if let Err(err) = crate::stage::merge_stage(
+                &stage,
+                options,
+                &mut report,
+                on_progress,
+                should_cancel,
+                files_total,
+                bytes_total,
+            ) {
+                let _ = std::fs::remove_dir_all(&stage);
+                return Err(err);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&stage);
+        outcome?;
+        Ok(report)
+    }
+
+    /// 能不能把整包直接解到目标目录。
+    ///
+    /// 判断标准只有一个：**不会撞上任何已存在的路径**。给了排除集合（续传）、
+    /// 只解部分条目、有条目路径不干净（需要净化成跳过）时都不行；冲突策略不是
+    /// 覆盖时，但凡顶层已经存在也得走暂存那条路。
+    fn can_extract_directly(&self, options: &ExtractOptions) -> bool {
+        if options.only.is_some() || options.skip_entries.is_some() || options.root_remap.is_some()
+        {
+            return false;
+        }
+        let clean = self
+            .entries
+            .iter()
+            .all(|e| e.path.is_empty() || sanitize_entry_path(&e.path).is_ok());
+        if !clean {
+            return false;
+        }
+        if options.conflict == plico_core::ConflictPolicy::Overwrite {
+            return true;
+        }
+        // 保留两者 / 跳过 / 每次询问：只要顶层没有任何同名项，里面就不可能撞
+        self.entries
+            .iter()
+            .filter_map(|e| e.path.split('/').next())
+            .filter(|name| !name.is_empty())
+            .all(|name| !options.dest.join(name).exists())
+    }
+
+    fn extract_rust(
+        &self,
+        options: &ExtractOptions,
+        on_progress: &mut dyn FnMut(Progress),
+        should_cancel: &dyn Fn() -> bool,
+    ) -> Result<ExtractReport> {
         let mut archive = load(&self.path, options.password.as_deref())?;
 
         let mut report = ExtractReport::default();
@@ -246,6 +422,11 @@ impl SevenZReader {
     ) -> Result<u64> {
         if self.locked {
             return Err(PlicoError::PasswordRequired);
+        }
+        // 校验（CRC）同样吃 CPU，能走 7zz 就走 7zz
+        if let Some(cli) = crate::sevenzip_cli::find_7zz() {
+            crate::stage::cli_verify(&cli, &self.path, password, should_cancel)?;
+            return Ok(self.info.total_size);
         }
         let mut archive = load(&self.path, password)?;
         let mut bytes = 0u64;
