@@ -28,6 +28,6 @@ function close() {
 :global(body),
 :global(#app) {
   height: 100%;
-  background: #2c2c30;
+  background: var(--bg-elevated);
 }
 </style>

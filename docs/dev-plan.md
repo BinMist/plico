@@ -676,3 +676,15 @@ P7b 留下的第二个尾巴。之前把 `src/stores` 里的文件一条条勾�
 - `drag` 2.1.1 依赖老的 gtk 0.18，加进来后整个 workspace 的 `tauri` 被解到 2.12.7（原来是 2.13.0），前端 `@tauri-apps/api` 跟着锁到 2.12.5、`@tauri-apps/plugin-dialog` 锁到 2.8.4，否则 `tauri build` 的版本一致性检查直接拦下。
 - tauri 2.12.7 没有 `PredefinedMenuItem::delete`（2.13 才加），编辑菜单里的「删除」项只能先去掉；⌘⌫ 在文本框里的行为待观察。
 - 为腾磁盘清过一次 `target/debug` 增量缓存（当时根卷只剩 125Mi，构建直接报 No space left）。
+
+## 浅色模式（2026-12-13）
+
+主窗口一直是写死的深色（`#232326` + 一堆 `rgba(255,255,255,α)`），系统是浅色外观时整块面板仍然黑着。改成跟系统外观走：
+
+- `styles.css` 里补一组新的全局变量：`--ink-rgb`（墨色，深色下 `255 255 255`、浅色下 `0 0 0`）、`--bg-window`、`--bg-elevated`、`--scrim`、`--shadow-pop`，并在 `prefers-color-scheme: dark` 里给回原来的值。
+- 组件里的字色、描边、hover 一律从 `rgba(255,255,255,α)` 换成 `rgb(var(--ink-rgb) / α)`，透明度一点没改，所以深色下渲染结果和改之前一致。
+- 面板底色 `#232326` / `#2c2c30` 换成 `--bg-window` / `--bg-elevated`；遮罩、弹窗投影也变量化，浅色下投影从 0.55 收到 0.18。
+- 空态那个压缩包图标原本是写死的几层灰，改成用墨色透明度叠出来，浅色下自动变成浅灰。
+- 设置面板原来显式 `color-scheme: dark`（为了让原生下拉框走深色），改成 `light dark`，否则浅色下原生控件还是黑的。
+
+验：把本机外观切到浅色（用 `defaults write app.plico.desktop NSRequiresAquaSystemAppearance -bool YES` 只影响本应用，不动系统）截图核对主窗、浏览窗、设置窗；核对完把这个 key 删掉。深色下的数值与改之前完全一致，靠变量映射保证。

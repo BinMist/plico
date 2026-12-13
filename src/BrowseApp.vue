@@ -863,8 +863,8 @@ const header = computed(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: #232326;
-  color: rgba(255, 255, 255, 0.92);
+  background: var(--bg-window);
+  color: rgb(var(--ink-rgb) / 0.92);
   font-size: 13px;
   user-select: none;
   overflow: hidden;
@@ -894,7 +894,7 @@ const header = computed(() => {
 
 .meta {
   margin-top: 1px;
-  color: rgba(255, 255, 255, 0.45);
+  color: rgb(var(--ink-rgb) / 0.45);
   font-size: 11px;
 }
 
@@ -903,9 +903,9 @@ const header = computed(() => {
   width: 168px;
   height: 24px;
   padding: 0 8px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid rgb(var(--ink-rgb) / 0.1);
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgb(var(--ink-rgb) / 0.06);
   color: inherit;
   font-size: 12px;
   outline: none;
@@ -917,7 +917,7 @@ const header = computed(() => {
 }
 
 .filter::placeholder {
-  color: rgba(255, 255, 255, 0.35);
+  color: rgb(var(--ink-rgb) / 0.35);
 }
 
 .pick-pad {
@@ -948,14 +948,14 @@ const header = computed(() => {
   content: "";
   width: 13px;
   height: 13px;
-  border: 1.2px solid rgba(255, 255, 255, 0.32);
+  border: 1.2px solid rgb(var(--ink-rgb) / 0.32);
   border-radius: 3.5px;
-  background: rgba(255, 255, 255, 0.04);
+  background: rgb(var(--ink-rgb) / 0.04);
   transition: background 0.1s ease, border-color 0.1s ease;
 }
 
 .pick:hover::before {
-  border-color: rgba(255, 255, 255, 0.55);
+  border-color: rgb(var(--ink-rgb) / 0.55);
 }
 
 .pick.on,
@@ -987,7 +987,7 @@ const header = computed(() => {
   flex: 0 0 auto;
   height: 22px;
   padding: 0 14px;
-  color: rgba(255, 255, 255, 0.42);
+  color: rgb(var(--ink-rgb) / 0.42);
   font-size: 11px;
 }
 
@@ -1025,7 +1025,7 @@ const header = computed(() => {
 .tick {
   margin-left: 3px;
   font-size: 8px;
-  color: rgba(255, 255, 255, 0.6);
+  color: rgb(var(--ink-rgb) / 0.6);
 }
 
 .scroller {
@@ -1057,7 +1057,7 @@ const header = computed(() => {
 }
 
 .row:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: rgb(var(--ink-rgb) / 0.04);
 }
 
 .row.on {
@@ -1083,13 +1083,13 @@ const header = computed(() => {
 .row .packed {
   width: 84px;
   text-align: right;
-  color: rgba(255, 255, 255, 0.62);
+  color: rgb(var(--ink-rgb) / 0.62);
 }
 
 .row .time {
   width: 148px;
   text-align: right;
-  color: rgba(255, 255, 255, 0.42);
+  color: rgb(var(--ink-rgb) / 0.42);
   font-size: 11px;
 }
 
@@ -1097,7 +1097,7 @@ const header = computed(() => {
   width: 14px;
   height: 14px;
   flex: 0 0 14px;
-  color: rgba(255, 255, 255, 0.58);
+  color: rgb(var(--ink-rgb) / 0.58);
   transition: transform 0.12s ease;
 }
 
@@ -1129,7 +1129,7 @@ const header = computed(() => {
 
 .lock-text {
   margin: 0;
-  color: rgba(255, 255, 255, 0.6);
+  color: rgb(var(--ink-rgb) / 0.6);
   font-size: 12px;
 }
 
@@ -1142,7 +1142,7 @@ const header = computed(() => {
   width: 180px;
   height: 26px;
   padding: 0 8px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid rgb(var(--ink-rgb) / 0.12);
   border-radius: 6px;
   background: rgba(0, 0, 0, 0.35);
   color: inherit;
@@ -1179,8 +1179,8 @@ const header = computed(() => {
   flex: 0 0 auto;
   height: 28px;
   padding: 0 14px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.36);
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.06);
+  color: rgb(var(--ink-rgb) / 0.36);
   font-size: 11px;
 }
 
@@ -1198,7 +1198,7 @@ const header = computed(() => {
 }
 
 .picked {
-  color: rgba(255, 255, 255, 0.62);
+  color: rgb(var(--ink-rgb) / 0.62);
 }
 
 .extract {
@@ -1216,15 +1216,15 @@ const header = computed(() => {
   height: 20px;
   padding: 0 8px;
   margin-right: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid rgb(var(--ink-rgb) / 0.14);
   border-radius: 5px;
   background: transparent;
-  color: rgba(255, 255, 255, 0.72);
+  color: rgb(var(--ink-rgb) / 0.72);
   font-size: 11px;
   cursor: default;
 }
 
-.ghost:hover { background: rgba(255, 255, 255, 0.08); }
+.ghost:hover { background: rgb(var(--ink-rgb) / 0.08); }
 .ghost:disabled { opacity: 0.45; }
 
 .extract:disabled {
@@ -1239,6 +1239,6 @@ const header = computed(() => {
   border: 3px solid transparent;
   border-radius: 6px;
   background-clip: content-box;
-  background-color: rgba(255, 255, 255, 0.22);
+  background-color: rgb(var(--ink-rgb) / 0.22);
 }
 </style>

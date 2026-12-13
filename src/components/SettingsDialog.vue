@@ -444,7 +444,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.4);
+  background: var(--scrim);
   z-index: 45;
 }
 
@@ -470,10 +470,10 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   display: flex;
   flex-direction: column;
   border-radius: 10px;
-  background: #2c2c30;
-  color: rgba(255, 255, 255, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  background: var(--bg-elevated);
+  color: rgb(var(--ink-rgb) / 0.92);
+  border: 1px solid rgb(var(--ink-rgb) / 0.1);
+  box-shadow: var(--shadow-pop);
   overflow: hidden;
 }
 
@@ -501,7 +501,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   font-weight: 600;
   letter-spacing: 0.02em;
   text-transform: none;
-  color: rgba(255, 255, 255, 0.42);
+  color: rgb(var(--ink-rgb) / 0.42);
 }
 
 .pref-inline {
@@ -511,7 +511,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 }
 
 .notif-state {
-  color: rgba(255, 255, 255, 0.55);
+  color: rgb(var(--ink-rgb) / 0.55);
   font-size: 11.5px;
 }
 
@@ -551,24 +551,24 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 
 .col-value {
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.5);
+  color: rgb(var(--ink-rgb) / 0.5);
 }
 
 .pref-label {
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.88);
+  color: rgb(var(--ink-rgb) / 0.88);
 }
 
 /*
  * 下拉框交给 AppKit 自己画：圆角、箭头、按下高亮、焦点环都是系统给的，
  * 系统换强调色/换深色外观时不用跟着改。
  *
- * 面板底色是固定的深色，所以这里显式声明 `color-scheme: dark`，
+ * 面板底色随系统明暗，这里声明 `color-scheme: light dark`，
  * 免得浅色外观下原生控件被画成白底，跟旁边的行对不上。
  */
 .popup {
   appearance: auto;
-  color-scheme: dark;
+  color-scheme: light dark;
   min-width: 108px;
   max-width: 190px;
   font-family: inherit;
@@ -600,7 +600,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 .slider::-webkit-slider-runnable-track {
   height: 3px;
   border-radius: 2px;
-  background: rgba(255, 255, 255, 0.26);
+  background: rgb(var(--ink-rgb) / 0.26);
 }
 
 .slider::-webkit-slider-thumb {
@@ -610,14 +610,14 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   margin-top: -4.5px;
   border-radius: 50%;
   background: #f2f2f4;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.22);
 }
 
 .ticks {
   display: flex;
   justify-content: space-between;
   font-size: 10px;
-  color: rgba(255, 255, 255, 0.36);
+  color: rgb(var(--ink-rgb) / 0.36);
 }
 
 .num-wrap { display: inline-flex; align-items: center; gap: 5px; }
@@ -626,7 +626,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 .num,
 .text {
   appearance: auto;
-  color-scheme: dark;
+  color-scheme: light dark;
   height: 24px;
   padding: 0 6px;
   font-family: inherit;
@@ -637,13 +637,13 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 .num { width: 64px; text-align: right; }
 .text { width: 100%; }
 
-.unit { font-size: 11px; color: rgba(255, 255, 255, 0.42); }
+.unit { font-size: 11px; color: rgb(var(--ink-rgb) / 0.42); }
 
 .col-tip {
   margin: 5px 0 0;
   &.pref-hint { margin: 0 0 8px; }
   font-size: 10px;
-  color: rgba(255, 255, 255, 0.34);
+  color: rgb(var(--ink-rgb) / 0.34);
 
   &.error { color: #e07b6a; }
 }
@@ -667,26 +667,26 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   justify-content: space-between;
   gap: 12px;
   padding: 9px 14px 11px;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.07);
 }
 
 .foot-note {
   margin: 0;
   font-size: 10px;
-  color: rgba(255, 255, 255, 0.34);
+  color: rgb(var(--ink-rgb) / 0.34);
 }
 
 .sheet-foot .primary-button {
   height: 24px;
   padding: 0 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid rgb(var(--ink-rgb) / 0.12);
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.1);
-  color: rgba(255, 255, 255, 0.9);
+  background: rgb(var(--ink-rgb) / 0.1);
+  color: rgb(var(--ink-rgb) / 0.9);
   font-family: inherit;
   font-size: 11.5px;
   cursor: default;
 }
 
-.sheet-foot .primary-button:hover { background: rgba(255, 255, 255, 0.16); }
+.sheet-foot .primary-button:hover { background: rgb(var(--ink-rgb) / 0.16); }
 </style>

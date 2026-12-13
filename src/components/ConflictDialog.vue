@@ -102,7 +102,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.45);
+  background: var(--scrim);
   z-index: 60;
 }
 
@@ -110,10 +110,10 @@ onUnmounted(() => {
   width: 340px;
   padding: 16px 20px 14px;
   border-radius: 12px;
-  background: #2c2c30;
-  color: rgba(255, 255, 255, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  background: var(--bg-elevated);
+  color: rgb(var(--ink-rgb) / 0.92);
+  border: 1px solid rgb(var(--ink-rgb) / 0.1);
+  box-shadow: var(--shadow-pop);
 }
 
 .title {
@@ -125,7 +125,7 @@ onUnmounted(() => {
 .sub {
   margin: 4px 0 10px;
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.45);
+  color: rgb(var(--ink-rgb) / 0.45);
 }
 
 .name {
@@ -140,7 +140,7 @@ onUnmounted(() => {
 .where {
   margin: 2px 0 0;
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.45);
+  color: rgb(var(--ink-rgb) / 0.45);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -152,7 +152,7 @@ onUnmounted(() => {
   gap: 6px;
   margin-top: 14px;
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.7);
+  color: rgb(var(--ink-rgb) / 0.7);
 }
 
 .all input {
@@ -171,10 +171,10 @@ onUnmounted(() => {
 .mini-button {
   height: 24px;
   padding: 0 12px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid rgb(var(--ink-rgb) / 0.14);
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.88);
+  background: rgb(var(--ink-rgb) / 0.08);
+  color: rgb(var(--ink-rgb) / 0.88);
   font-family: inherit;
   font-size: 12px;
   cursor: default;

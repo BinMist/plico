@@ -217,10 +217,10 @@ function onTaskClick(task: Task) {
     <div v-else class="empty">
       <div class="empty-art">
         <svg width="54" height="56" viewBox="0 0 54 56" aria-hidden="true">
-          <rect x="3" y="9" width="48" height="44" rx="7" fill="#333338" />
-          <rect x="3" y="9" width="48" height="9" rx="4.5" fill="#424248" />
-          <rect x="18" y="3" width="18" height="7" rx="3.5" fill="#4d4d54" />
-          <path d="M27 25v15m0 0l-5.5-5.5M27 40l5.5-5.5" fill="none" stroke="#94949a" stroke-width="2.3" stroke-linecap="round" />
+          <rect x="3" y="9" width="48" height="44" rx="7" fill="rgb(var(--ink-rgb) / 0.14)" />
+          <rect x="3" y="9" width="48" height="9" rx="4.5" fill="rgb(var(--ink-rgb) / 0.22)" />
+          <rect x="18" y="3" width="18" height="7" rx="3.5" fill="rgb(var(--ink-rgb) / 0.3)" />
+          <path d="M27 25v15m0 0l-5.5-5.5M27 40l5.5-5.5" fill="none" stroke="rgb(var(--ink-rgb) / 0.5)" stroke-width="2.3" stroke-linecap="round" />
         </svg>
       </div>
       <p class="empty-title">{{ t("keka.empty.title") }}</p>
@@ -236,8 +236,8 @@ function onTaskClick(task: Task) {
       <button type="button" class="gear" :title="t('keka.settings')" @click="emit('settings')">
         <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M1.8 5.2h12.4M1.8 10.8h12.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
-          <circle cx="6" cy="5.2" r="1.9" fill="#232326" stroke="currentColor" stroke-width="1.2" />
-          <circle cx="10.4" cy="10.8" r="1.9" fill="#232326" stroke="currentColor" stroke-width="1.2" />
+          <circle cx="6" cy="5.2" r="1.9" fill="var(--bg-window)" stroke="currentColor" stroke-width="1.2" />
+          <circle cx="10.4" cy="10.8" r="1.9" fill="var(--bg-window)" stroke="currentColor" stroke-width="1.2" />
         </svg>
       </button>
     </footer>
@@ -250,8 +250,8 @@ function onTaskClick(task: Task) {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: #232326;
-  color: rgba(255, 255, 255, 0.92);
+  background: var(--bg-window);
+  color: rgb(var(--ink-rgb) / 0.92);
   font-size: 13px;
   overflow: hidden;
   user-select: none;
@@ -282,16 +282,16 @@ function onTaskClick(task: Task) {
   gap: 6px;
   height: 24px;
   padding: 0 8px 0 6px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid rgb(var(--ink-rgb) / 0.1);
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.88);
+  background: rgb(var(--ink-rgb) / 0.06);
+  color: rgb(var(--ink-rgb) / 0.88);
   font-size: 12px;
   cursor: default;
 }
 
 .format:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: rgb(var(--ink-rgb) / 0.1);
 }
 
 .format-badge {
@@ -315,7 +315,7 @@ function onTaskClick(task: Task) {
 .format-badge.sm { min-width: 26px; height: 15px; font-size: 8.5px; }
 .format-badge[data-fmt^="tar"] { letter-spacing: 0; }
 
-.chev { color: rgba(255, 255, 255, 0.45); }
+.chev { color: rgb(var(--ink-rgb) / 0.45); }
 
 .format-menu {
   position: absolute;
@@ -324,10 +324,10 @@ function onTaskClick(task: Task) {
   z-index: 20;
   width: 152px;
   padding: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid rgb(var(--ink-rgb) / 0.1);
   border-radius: 8px;
-  background: #2c2c30;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-pop);
 }
 
 .format-item {
@@ -340,15 +340,15 @@ function onTaskClick(task: Task) {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: rgba(255, 255, 255, 0.9);
+  color: rgb(var(--ink-rgb) / 0.9);
   font-size: 12px;
   text-align: left;
   cursor: default;
 }
 
-.format-item:hover { background: rgba(255, 255, 255, 0.08); }
+.format-item:hover { background: rgb(var(--ink-rgb) / 0.08); }
 .format-item.on { background: rgba(10, 132, 255, 0.22); }
-.format-item .tick { margin-left: auto; color: rgba(255, 255, 255, 0.6); }
+.format-item .tick { margin-left: auto; color: rgb(var(--ink-rgb) / 0.6); }
 
 .task-list {
   flex: 1 1 auto;
@@ -365,7 +365,7 @@ function onTaskClick(task: Task) {
 }
 
 .task + .task { margin-top: 2px; }
-.task:hover { background: rgba(255, 255, 255, 0.04); }
+.task:hover { background: rgb(var(--ink-rgb) / 0.04); }
 .task.clickable { cursor: pointer; }
 
 .task-icon {
@@ -392,7 +392,7 @@ function onTaskClick(task: Task) {
   white-space: nowrap;
   font-weight: 600;
   font-size: 12.5px;
-  color: rgba(255, 255, 255, 0.94);
+  color: rgb(var(--ink-rgb) / 0.94);
 }
 
 .task-pause,
@@ -403,20 +403,20 @@ function onTaskClick(task: Task) {
   justify-content: center;
   border: 0;
   background: transparent;
-  color: rgba(255, 255, 255, 0.55);
+  color: rgb(var(--ink-rgb) / 0.55);
   cursor: default;
   padding: 0;
 }
 
 .task-pause:hover,
-.task-stop:hover { color: rgba(255, 255, 255, 0.8); }
+.task-stop:hover { color: rgb(var(--ink-rgb) / 0.8); }
 .task-check { color: #32d74b; font-size: 11px; }
 
 /* 速率与剩余时间：右对齐的小字，标题被挤到省略号也不换行 */
 .task-speed {
   flex: 0 0 auto;
   margin-left: 4px;
-  color: rgba(255, 255, 255, 0.45);
+  color: rgb(var(--ink-rgb) / 0.45);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -426,7 +426,7 @@ function onTaskClick(task: Task) {
   height: 3px;
   margin: 5px 0 4px;
   border-radius: 2px;
-  background: rgba(255, 255, 255, 0.12);
+  background: rgb(var(--ink-rgb) / 0.12);
   overflow: hidden;
 }
 
@@ -441,7 +441,7 @@ function onTaskClick(task: Task) {
 .task-sub {
   margin-top: 2px;
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.42);
+  color: rgb(var(--ink-rgb) / 0.42);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -465,14 +465,14 @@ function onTaskClick(task: Task) {
   margin: 0;
   font-size: 13px;
   font-weight: 600;
-  color: rgba(255, 255, 255, 0.88);
+  color: rgb(var(--ink-rgb) / 0.88);
 }
 
 .empty-hint {
   margin: 6px 0 14px;
   font-size: 11.5px;
   line-height: 1.5;
-  color: rgba(255, 255, 255, 0.4);
+  color: rgb(var(--ink-rgb) / 0.4);
 }
 
 .empty-actions { display: flex; gap: 8px; }
@@ -480,15 +480,15 @@ function onTaskClick(task: Task) {
 .pill {
   height: 24px;
   padding: 0 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid rgb(var(--ink-rgb) / 0.12);
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.07);
-  color: rgba(255, 255, 255, 0.86);
+  background: rgb(var(--ink-rgb) / 0.07);
+  color: rgb(var(--ink-rgb) / 0.86);
   font-size: 12px;
   cursor: default;
 }
 
-.pill:hover { background: rgba(255, 255, 255, 0.12); }
+.pill:hover { background: rgb(var(--ink-rgb) / 0.12); }
 
 .keka-foot {
   flex: 0 0 auto;
@@ -497,10 +497,10 @@ function onTaskClick(task: Task) {
   gap: 8px;
   height: 24px;
   padding: 0 10px;
-  color: rgba(255, 255, 255, 0.38);
+  color: rgb(var(--ink-rgb) / 0.38);
   font-size: 10.5px;
 }
 
 .ver { margin-right: auto; }
-.gear:hover { color: rgba(255, 255, 255, 0.7); }
+.gear:hover { color: rgb(var(--ink-rgb) / 0.7); }
 </style>

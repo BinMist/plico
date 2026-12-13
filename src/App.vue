@@ -211,7 +211,7 @@ onUnmounted(() => {
   position: relative;
   height: 100vh;
   overflow: hidden;
-  background: #232326;
+  background: var(--bg-window);
 }
 
 .toast {
@@ -222,11 +222,11 @@ onUnmounted(() => {
   padding: 7px 10px;
   border-radius: 7px;
   background: rgba(58, 58, 62, 0.96);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgb(var(--ink-rgb) / 0.08);
+  color: rgb(var(--ink-rgb) / 0.86);
   font-size: 11.5px;
   line-height: 1.45;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 8px 20px var(--scrim);
   z-index: 40;
   pointer-events: none;
 }

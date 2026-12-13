@@ -16,6 +16,13 @@
   --accent-soft-inactive: color-mix(in srgb, AccentColor, transparent 92%);
   --scroll-thumb: rgba(0, 0, 0, 0.24);
 
+  /* 面板与字色：组件里一律用 --ink-rgb 叠透明度画字和描边，浅色下换成黑墨 */
+  --ink-rgb: 0 0 0;
+  --bg-window: #ececed;
+  --bg-elevated: #ffffff;
+  --scrim: rgb(0 0 0 / 0.28);
+  --shadow-pop: 0 18px 48px rgb(0 0 0 / 0.18);
+
   /* 预览高亮：三档就够用，多了反而花 */
   --tok-strong: #a626a4;
   --tok-string: #0a7d4f;
@@ -29,10 +36,10 @@
     --text-tertiary: rgba(235, 235, 245, 0.3);
     --bg-content: #1e1e1e;
     --bg-sidebar: rgba(38, 38, 38, 0.78);
-    --bg-row-hover: rgba(255, 255, 255, 0.05);
+    --bg-row-hover: rgb(var(--ink-rgb) / 0.05);
     --accent-soft: color-mix(in srgb, AccentColor, transparent 78%);
     --accent-soft-inactive: color-mix(in srgb, AccentColor, transparent 90%);
-    --scroll-thumb: rgba(255, 255, 255, 0.28);
+    --scroll-thumb: rgb(var(--ink-rgb) / 0.28);
 
     --tok-strong: #c678dd;
     --tok-string: #98c379;
@@ -56,8 +63,9 @@ body {
   font-size: 13px;
   line-height: 1.38;
   color: var(--text);
-  /* 主窗口常驻深色（Keka 形态），body 也压成同色，拉伸窗口时不闪白边 */
-  background: #232326;
+  /* body 跟窗口同色，拉伸窗口时不闪白边 */
+  background: var(--bg-window);
+  color-scheme: light dark;
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
@@ -106,7 +114,7 @@ body {
   padding: 0 12px;
   border: 1px solid rgba(0, 0, 0, 0.12);
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.9);
+  background: rgb(var(--ink-rgb) / 0.9);
   color: var(--text);
   font-size: 12px;
   font-family: inherit;
@@ -119,8 +127,8 @@ body {
 
 @media (prefers-color-scheme: dark) {
   .open-button {
-    border-color: rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.08);
+    border-color: rgb(var(--ink-rgb) / 0.16);
+    background: rgb(var(--ink-rgb) / 0.08);
   }
 }
 
@@ -420,8 +428,8 @@ body {
 
 @media (prefers-color-scheme: dark) {
   .search-field {
-    border-color: rgba(255, 255, 255, 0.14);
-    background: rgba(255, 255, 255, 0.06);
+    border-color: rgb(var(--ink-rgb) / 0.14);
+    background: rgb(var(--ink-rgb) / 0.06);
   }
 }
 
@@ -484,7 +492,7 @@ body {
 
 @media (prefers-color-scheme: dark) {
   .preview-panel {
-    border-left-color: rgba(255, 255, 255, 0.08);
+    border-left-color: rgb(var(--ink-rgb) / 0.08);
   }
 }
 
@@ -817,7 +825,7 @@ body {
 
 @media (prefers-color-scheme: dark) {
   .open-button.is-accent:disabled {
-    border-color: rgba(255, 255, 255, 0.16);
+    border-color: rgb(var(--ink-rgb) / 0.16);
   }
 }
 
@@ -866,11 +874,11 @@ body {
   .ctx-menu {
     background: rgba(48, 48, 50, 0.92);
     box-shadow:
-      0 0 0 0.5px rgba(255, 255, 255, 0.12),
+      0 0 0 0.5px rgb(var(--ink-rgb) / 0.12),
       0 12px 32px rgba(0, 0, 0, 0.5);
   }
 
   .ctx-separator {
-    background: rgba(255, 255, 255, 0.12);
+    background: rgb(var(--ink-rgb) / 0.12);
   }
 }
