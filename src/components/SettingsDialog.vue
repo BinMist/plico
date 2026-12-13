@@ -477,17 +477,20 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   color: rgba(255, 255, 255, 0.88);
 }
 
+/*
+ * 下拉框交给 AppKit 自己画：圆角、箭头、按下高亮、焦点环都是系统给的，
+ * 系统换强调色/换深色外观时不用跟着改。
+ *
+ * 面板底色是固定的深色，所以这里显式声明 `color-scheme: dark`，
+ * 免得浅色外观下原生控件被画成白底，跟旁边的行对不上。
+ */
 .popup {
-  height: 22px;
+  appearance: auto;
+  color-scheme: dark;
   min-width: 108px;
   max-width: 190px;
-  padding: 0 4px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 5px;
-  background: #3a3a3f;
   font-family: inherit;
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
   cursor: default;
 }
 
@@ -537,16 +540,16 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 
 .num-wrap { display: inline-flex; align-items: center; gap: 5px; }
 
+/* 单行输入/数字框跟下拉框一样交给系统画，面板里三种控件才是一套 */
 .num,
 .text {
-  height: 22px;
+  appearance: auto;
+  color-scheme: dark;
+  height: 24px;
   padding: 0 6px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 5px;
-  background: #3a3a3f;
-  color: rgba(255, 255, 255, 0.9);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 12px;
+  color: #fff;
 }
 
 .num { width: 64px; text-align: right; }
