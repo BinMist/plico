@@ -17,6 +17,7 @@ mod urlcmd;
 mod history;
 mod keychain;
 mod prefs;
+mod presets;
 mod update;
 
 /// 带路径启动时暂存的归档路径。
@@ -44,6 +45,22 @@ fn take_pending_open(
 #[tauri::command]
 fn prefs_get(app: tauri::AppHandle) -> prefs::Prefs {
     prefs::load(&app)
+}
+
+/// 压缩预设：列表 / 保存（新建或覆盖）/ 删除，三个命令都回整份列表。
+#[tauri::command]
+fn presets_list(app: tauri::AppHandle) -> Vec<presets::Preset> {
+    presets::load(&app)
+}
+
+#[tauri::command]
+fn presets_save(app: tauri::AppHandle, preset: presets::Preset) -> Result<Vec<presets::Preset>, String> {
+    presets::save(&app, preset)
+}
+
+#[tauri::command]
+fn presets_delete(app: tauri::AppHandle, id: String) -> Result<Vec<presets::Preset>, String> {
+    presets::delete(&app, &id)
 }
 
 /// 写偏好设置。返回回收过越界值的结果，前端以返回值为准刷新界面。
@@ -1695,6 +1712,9 @@ pub fn run() {
             open_settings,
             prefs_get,
             prefs_set,
+            presets_list,
+            presets_save,
+            presets_delete,
             password_saved,
             password_save,
             password_clear,

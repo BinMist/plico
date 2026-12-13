@@ -7,6 +7,7 @@ import type {
   EntryPage,
   EntryPreview,
   Neighbor,
+  Preset,
   SortField,
   UpdateInfo,
 } from "./types";
@@ -340,4 +341,18 @@ export function openExternalUrl(url: string): Promise<void> {
 /** 打开归档浏览窗口；已开着就换个包。 */
 export function openBrowse(path?: string): Promise<void> {
   return invoke<void>("open_browse", { path: path ?? null });
+}
+
+/** 压缩预设列表。 */
+export function presetsList(): Promise<Preset[]> {
+  return invoke<Preset[]>("presets_list");
+}
+
+/** 新建（id 为空）或覆盖一条预设，返回整份列表。 */
+export function presetSave(preset: Preset): Promise<Preset[]> {
+  return invoke<Preset[]>("presets_save", { preset });
+}
+
+export function presetDelete(id: string): Promise<Preset[]> {
+  return invoke<Preset[]>("presets_delete", { id });
 }

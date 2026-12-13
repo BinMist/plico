@@ -6,11 +6,13 @@
  * 拖进来什么就干什么：文件/文件夹 → 按当前格式压缩；压缩包 → 解到它旁边。
  * 右上角那颗格式按钮是唯一的常驻控件，其余都在设置里。
  */
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
 import { openBrowse, pickArchive, pickFiles } from "../api";
 import { usePrefsStore } from "../stores/prefs";
 import { useTasksStore } from "../stores/tasks";
+import { usePresetsStore } from "../stores/presets";
+import type { Preset } from "../types";
 import { formatLabel, type Task } from "../stores/tasks";
 import { t } from "../i18n";
 import { basename } from "../types";
@@ -19,9 +21,11 @@ const emit = defineEmits<{ settings: [] }>();
 
 const prefs = usePrefsStore();
 const tasks = useTasksStore();
+const presets = usePresetsStore();
 
 const version = ref("");
 onMounted(async () => {
+  void presets.load();
   try {
     version.value = await getVersion();
   } catch {
@@ -29,8 +33,56 @@ onMounted(async () => {
   }
 });
 
-/** 格式下拉：Keka 那颗按钮点开就是这张表 */
+/** 格式下拉：Keka 那颗按钮点开就是这张表（下面还挂预设） */
 const formatOpen = ref(false);
+
+/* 预设：菜单里直接列出来，点一条把参数灌进偏好；「存为预设」就地输入名字 */
+const savingPreset = ref(false);
+const presetName = ref("");
+const presetInput = ref<HTMLInputElement | null>(null);
+
+const LEVEL_KEYS = ["settings.level.store", "settings.level.fast", "settings.level.normal", "settings.level.slow", "settings.level.max"] as const;
+
+function levelLabel(level: number): string {
+  return t(LEVEL_KEYS[Math.min(Math.max(level, 0), 4)]);
+}
+
+/** 一行摘要：格式 · 档位 · 固实 · 分卷 · 文件名加密，只写非默认项 */
+function presetSummary(preset: Preset): string {
+  const bits = [formatLabel(preset.format), levelLabel(preset.level)];
+  if (preset.solid) bits.push(t("keka.preset.solid"));
+  if (preset.splitMb > 0) bits.push(t("keka.preset.split", { mb: preset.splitMb }));
+  if (preset.encryptHeader) bits.push(t("keka.preset.header"));
+  return bits.join(" · ");
+}
+
+async function applyPreset(preset: Preset) {
+  formatOpen.value = false;
+  await presets.apply(preset);
+}
+
+async function beginSavePreset() {
+  savingPreset.value = true;
+  // 默认名字给一个「格式 + 档位」，不填也能直接回车
+  presetName.value = `${formatLabel(currentFormat.value)} ${levelLabel(prefs.level)}`;
+  await nextTick();
+  presetInput.value?.select();
+}
+
+async function commitPreset() {
+  const name = presetName.value.trim();
+  if (!name) {
+    savingPreset.value = false;
+    return;
+  }
+  await presets.save(presets.currentAs(name));
+  savingPreset.value = false;
+  presetName.value = "";
+}
+
+async function removePreset(preset: Preset) {
+  await presets.remove(preset.id);
+}
 
 const FORMATS = ["7z", "zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst"] as const;
 
@@ -145,6 +197,39 @@ function onTaskClick(task: Task) {
           <span class="format-badge sm" :data-fmt="format">{{ formatLabel(format) }}</span>
           <span>{{ formatLabel(format) }}</span>
           <span v-if="format === currentFormat" class="tick">✓</span>
+        </button>
+
+        <div class="menu-sep" />
+
+        <div class="menu-label">{{ t("keka.preset.title") }}</div>
+        <div v-for="preset in presets.list" :key="preset.id" class="preset-row">
+          <button type="button" class="format-item preset" :class="{ on: presets.active(preset) }" @click="applyPreset(preset)">
+            <span class="preset-text">
+              <span class="preset-name">{{ preset.name }}</span>
+              <span class="preset-sub">{{ presetSummary(preset) }}</span>
+            </span>
+            <span v-if="presets.active(preset)" class="tick">✓</span>
+          </button>
+          <button type="button" class="preset-del" :title="t('keka.preset.delete')" @click.stop="removePreset(preset)">
+            <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
+              <path d="M1 1l6 6M7 1L1 7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+
+        <form v-if="savingPreset" class="preset-form" @submit.prevent="commitPreset">
+          <input
+            ref="presetInput"
+            v-model="presetName"
+            class="preset-input"
+            :placeholder="t('keka.preset.name')"
+            spellcheck="false"
+            @keydown.esc="savingPreset = false"
+          />
+          <button type="submit" class="preset-ok">{{ t("keka.preset.ok") }}</button>
+        </form>
+        <button v-else type="button" class="format-item preset-add" @click="beginSavePreset">
+          {{ t("keka.preset.save") }}
         </button>
       </div>
     </header>
@@ -322,7 +407,9 @@ function onTaskClick(task: Task) {
   top: 42px;
   right: 10px;
   z-index: 20;
-  width: 152px;
+  width: 208px;
+  max-height: calc(100vh - 56px);
+  overflow-y: auto;
   padding: 5px;
   border: 1px solid rgb(var(--ink-rgb) / 0.1);
   border-radius: 8px;
@@ -349,6 +436,111 @@ function onTaskClick(task: Task) {
 .format-item:hover { background: rgb(var(--ink-rgb) / 0.08); }
 .format-item.on { background: rgba(10, 132, 255, 0.22); }
 .format-item .tick { margin-left: auto; color: rgb(var(--ink-rgb) / 0.6); }
+
+/* 预设区：菜单下半截，窄窗口里也要放得下两行文案 */
+.menu-sep {
+  height: 1px;
+  margin: 5px 4px;
+  background: rgb(var(--ink-rgb) / 0.1);
+}
+
+.menu-label {
+  padding: 2px 6px 3px;
+  color: rgb(var(--ink-rgb) / 0.4);
+  font-size: 10.5px;
+}
+
+.preset-row {
+  display: flex;
+  align-items: center;
+  border-radius: 5px;
+}
+
+.preset-row:hover { background: rgb(var(--ink-rgb) / 0.08); }
+
+.format-item.preset {
+  flex: 1 1 auto;
+  height: auto;
+  padding: 4px 6px;
+  border-radius: 5px;
+  min-width: 0;
+}
+
+.format-item.preset:hover { background: transparent; }
+.format-item.preset.on { background: rgb(10 132 255 / 0.18); }
+
+.preset-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.preset-name,
+.preset-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preset-name { font-size: 12px; }
+.preset-sub { color: rgb(var(--ink-rgb) / 0.45); font-size: 10.5px; }
+
+.preset-del {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  margin-right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: rgb(var(--ink-rgb) / 0.4);
+  cursor: default;
+  opacity: 0;
+}
+
+.preset-row:hover .preset-del { opacity: 1; }
+.preset-del:hover { background: rgb(var(--ink-rgb) / 0.12); color: rgb(var(--ink-rgb) / 0.75); }
+
+.preset-form {
+  display: flex;
+  gap: 4px;
+  padding: 3px 4px 2px;
+}
+
+.preset-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.14);
+  border-radius: 5px;
+  background: rgb(var(--ink-rgb) / 0.06);
+  color: rgb(var(--ink-rgb) / 0.92);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.preset-input:focus { border-color: rgb(10 132 255 / 0.7); }
+
+.preset-ok {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: rgb(10 132 255 / 0.85);
+  color: #fff;
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: default;
+}
+
+.preset-add { color: rgb(var(--ink-rgb) / 0.7); font-size: 11.5px; }
 
 .task-list {
   flex: 1 1 auto;

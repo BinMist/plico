@@ -105,3 +105,18 @@ export interface UpdateInfo {
   notes: string;
   publishedAt: string;
 }
+
+/** 压缩预设：与 Rust `presets::Preset` 一一对应。 */
+export interface Preset {
+  id: string;
+  name: string;
+  format: string;
+  /** 0–4：存储 / 快 / 正常 / 慢 / 极限 */
+  level: number;
+  solid: boolean;
+  splitMb: number;
+  encryptHeader: boolean;
+  excludeMac: boolean;
+  verify: boolean;
+  symlinks: "skip" | "store" | "follow" | string;
+}
