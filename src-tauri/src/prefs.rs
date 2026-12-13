@@ -39,8 +39,11 @@ pub struct Prefs {
     pub symlinks: String,
     /// 分卷大小（MB），0 表示不分卷
     pub split_mb: u32,
-    /// 压缩时默认使用的密码，空串表示不加密
-    pub password: String,
+    /// 是否把压缩密码记在钥匙串里（明文不再写本文件）
+    pub remember_password: bool,
+    /// 旧版本留下的明文字段：只在读盘时用来迁移到钥匙串，写盘时不再输出
+    #[serde(rename = "password", skip_serializing)]
+    pub legacy_password: String,
 }
 
 impl Default for Prefs {
@@ -60,7 +63,8 @@ impl Default for Prefs {
             solid: false,
             symlinks: "skip".to_string(),
             split_mb: 0,
-            password: String::new(),
+            remember_password: false,
+            legacy_password: String::new(),
         }
     }
 }
@@ -118,12 +122,19 @@ pub fn load(app: &AppHandle) -> Prefs {
     let Some(path) = path_of(app) else {
         return Prefs::default();
     };
-    match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str::<Prefs>(&text)
-            .unwrap_or_default()
-            .sanitize(),
-        Err(_) => Prefs::default(),
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Prefs::default();
+    };
+    let mut prefs = serde_json::from_str::<Prefs>(&text).unwrap_or_default().sanitize();
+    // 老版本把密码明文存在这里：读到就搬进钥匙串，再把明文从文件里抹掉
+    if !prefs.legacy_password.trim().is_empty() {
+        if crate::keychain::save(prefs.legacy_password.trim()).is_ok() {
+            prefs.remember_password = true;
+        }
+        prefs.legacy_password.clear();
+        let _ = save(app, &prefs);
     }
+    prefs
 }
 
 pub fn save(app: &AppHandle, prefs: &Prefs) -> Result<Prefs, String> {
@@ -206,6 +217,20 @@ mod tests {
         assert_eq!(prefs.temp_keep_days, 1);
         assert_eq!(prefs.level, 2);
         assert_eq!(prefs.split_mb, 0);
+    }
+
+    /// 老文件里的明文密码只用来迁移，写盘时不能再出现
+    #[test]
+    fn legacy_password_is_never_written_back() {
+        let loaded: Prefs =
+            serde_json::from_str(r#"{"level":2,"password":"hunter2"}"#).unwrap();
+        assert_eq!(loaded.legacy_password, "hunter2");
+
+        let mut prefs = Prefs::default();
+        prefs.legacy_password = "hunter2".to_string();
+        let text = serde_json::to_string(&prefs).unwrap();
+        assert!(!text.contains("password"), "明文密码不该再写进文件：{text}");
+        assert!(!text.contains("hunter2"));
     }
 
     #[test]

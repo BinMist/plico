@@ -13,6 +13,7 @@ use tauri::{Emitter, Manager, State};
 mod services;
 mod urlcmd;
 mod history;
+mod keychain;
 mod prefs;
 mod update;
 
@@ -50,6 +51,33 @@ fn prefs_set(app: tauri::AppHandle, prefs: prefs::Prefs) -> Result<prefs::Prefs,
     // 设置窗改完，主窗/浏览窗也要立刻跟上（各自是独立的 WebView 上下文）
     let _ = app.emit("prefs://changed", &saved);
     Ok(saved)
+}
+
+/// 压缩密码是否已存在钥匙串里。
+#[tauri::command]
+fn password_saved() -> bool {
+    keychain::has_password()
+}
+
+/// 把密码写进钥匙串，并打开「记住密码」。
+#[tauri::command]
+fn password_save(app: tauri::AppHandle, value: String) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return password_clear(app);
+    }
+    keychain::save(value.trim())?;
+    let mut prefs = prefs::load(&app);
+    prefs.remember_password = true;
+    prefs::save(&app, &prefs).map(|_| ())
+}
+
+/// 清掉钥匙串里的密码；`prefs.json` 里从来没有明文，只需翻开关。
+#[tauri::command]
+fn password_clear(app: tauri::AppHandle) -> Result<(), String> {
+    keychain::clear()?;
+    let mut prefs = prefs::load(&app);
+    prefs.remember_password = false;
+    prefs::save(&app, &prefs).map(|_| ())
 }
 
 /// 已打开的归档缓存。
@@ -314,6 +342,38 @@ fn archive_list(
             .map(|&i| archive.entries[i].clone())
             .collect(),
     })
+}
+
+/// 当前视图里的全部文件路径，「全选」用。
+///
+/// 和 `archive_list` 共用视图索引，所以筛选、排序、折叠的结果一致；
+/// 目录不单独返回——勾文件时目录的勾选状态由子孙推出。
+#[tauri::command]
+fn archive_paths(
+    window: tauri::WebviewWindow,
+    cache: State<'_, ArchiveCache>,
+    path: String,
+    query: Option<String>,
+    sort: Option<String>,
+    desc: Option<bool>,
+    collapsed: Option<Vec<String>>,
+    password: Option<String>,
+) -> Result<Vec<String>, String> {
+    let archive = cached_archive(&cache, window.label(), &path, password.as_deref())?;
+    let indices = view_indices(
+        &cache,
+        window.label(),
+        &archive,
+        query.as_deref().unwrap_or(""),
+        sort.as_deref(),
+        desc.unwrap_or(false),
+        collapsed.as_deref().unwrap_or(&[]),
+    );
+    Ok(indices
+        .iter()
+        .filter(|&&i| !archive.entries[i].is_dir)
+        .map(|&i| archive.entries[i].path.clone())
+        .collect())
 }
 
 /// 单个条目的内容，供预览面板使用。
@@ -704,6 +764,17 @@ fn create_archive(
             Some("follow") => plico_formats::SymlinkPolicy::Follow,
             _ => plico_formats::SymlinkPolicy::Skip,
         };
+        // 前端不再传明文密码：设过「记住密码」就从钥匙串取，传了具体值就用传的
+        let password = password
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                if prefs::load(&app).remember_password {
+                    keychain::read()
+                } else {
+                    None
+                }
+            });
         let options = plico_formats::CreateOptions {
             format: output_format,
             level: level.min(9),
@@ -1282,6 +1353,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             archive_info,
             archive_list,
+            archive_paths,
             archive_entry,
             open_entry_externally,
             archive_neighbor,
@@ -1300,6 +1372,9 @@ pub fn run() {
             open_settings,
             prefs_get,
             prefs_set,
+            password_saved,
+            password_save,
+            password_clear,
             check_update,
             open_external_url
         ])

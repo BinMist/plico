@@ -52,9 +52,12 @@ impl OutputFormat {
         )
     }
 
-    /// 能不能加密写入。7z 的 AES 写入 sevenz-rust 0.6 还没提供，tar 家族本身没有加密概念。
+    /// 能不能加密写入。
+    ///
+    /// 7z 的 AES 写入 sevenz-rust 0.6 不提供，但内置 7zz 能写，所以 7z 也算支持——
+    /// 实际走 `write_with_7zz`，没装 7-Zip 会在那一步报错。tar 家族本身没有加密概念。
     pub fn supports_password(self) -> bool {
-        matches!(self, OutputFormat::Zip)
+        matches!(self, OutputFormat::Zip | OutputFormat::SevenZ)
     }
 
     /// 文件选择器里的扩展名列表。
@@ -475,22 +478,6 @@ fn create_one(
         && (options.password.as_deref().map(|p| !p.is_empty()).unwrap_or(false)
             || options.solid
             || options.symlinks == SymlinkPolicy::Store);
-    if use_7zz {
-        // 分卷产物是 archive.7z.001、.002…，与 Plico 现有的单文件分卷命名不同，先不做
-        if options.split.filter(|size| *size > 0).is_some() {
-            return Err(PlicoError::Other(
-                "这种 7z 写入方式暂不支持分卷，请去掉分卷或改用 zip".to_string(),
-            ));
-        }
-        return crate::sevenzip_cli::write_with_7zz(
-            archive,
-            sources,
-            options,
-            on_progress,
-            should_cancel,
-        );
-    }
-
     if options.symlinks == SymlinkPolicy::Store && options.format != OutputFormat::SevenZ {
         return Err(PlicoError::Other(
             "只有 7z 能保留符号链接，其他格式请选「跳过」或「跟随目标」".to_string(),
@@ -506,7 +493,16 @@ fn create_one(
         )));
     }
 
-    let result = match options.format {
+    let result = if use_7zz {
+        crate::sevenzip_cli::write_with_7zz(
+            archive,
+            sources,
+            options,
+            on_progress,
+            should_cancel,
+        )
+    } else {
+    match options.format {
         OutputFormat::SevenZ => write_7z(
             archive,
             &candidates,
@@ -545,6 +541,7 @@ fn create_one(
             on_progress,
             should_cancel,
         ),
+    }
     };
 
     if let Err(err) = &result {
@@ -559,7 +556,8 @@ fn create_one(
     let mut report = result?;
 
     // 自检放在切分之前：对整包跑一遍读取，任何条目读不出来就整单失败
-    if options.verify {
+    // （走 7zz 的那条已经在 writer 里验过了，这里不重复跑）
+    if options.verify && !use_7zz {
         let password = options.password.as_deref().filter(|p| !p.is_empty());
         match crate::verify(archive, password, &mut |_| {}, should_cancel) {
             Ok(_) => {}

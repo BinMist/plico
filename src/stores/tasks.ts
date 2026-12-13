@@ -185,11 +185,15 @@ export const useTasksStore = defineStore("tasks", {
         task.filesDone = files;
         if (event.payload.bytes) task.bytesDone = event.payload.bytes;
         if (task.kind === "create") {
-          const name = basename(task.dest);
-          if (outputs.length > 1) {
-            task.message = t("keka.done.each", { n: outputs.length });
-          } else if (parts > 1) {
+          // 分卷的 dest 是第一段，标题回到整包名，段数写在副标题里
+          const name = parts > 1
+            ? basename(task.dest).replace(/\.\d{3}$/, "")
+            : basename(task.dest);
+          // 判断顺序不能反：分卷时 outputs 也多于一条，先看 parts 才不会被当成「分别创建」
+          if (parts > 1) {
             task.message = t("keka.done.split", { n: parts });
+          } else if (outputs.length > 1) {
+            task.message = t("keka.done.each", { n: outputs.length });
           } else {
             task.message = t("keka.done.created");
           }
@@ -241,7 +245,7 @@ export const useTasksStore = defineStore("tasks", {
           format,
           LEVEL_PRESETS[prefs.level] ?? 5,
           {
-            password: prefs.password || undefined,
+            // 密码不经过前端：设过「记住密码」由后端从钥匙串取
             split: prefs.splitMb > 0 ? prefs.splitMb * 1024 * 1024 : undefined,
             excludeMac: prefs.excludeMac,
             verify: prefs.verify,

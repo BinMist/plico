@@ -47,6 +47,25 @@ export function listArchive(
   });
 }
 
+/** 当前视图里的所有文件路径，「全选」用 */
+export function listAllPaths(
+  path: string,
+  query = "",
+  sort: SortField = null,
+  desc = false,
+  collapsed: string[] = [],
+  password: string | null = null,
+): Promise<string[]> {
+  return invoke<string[]>("archive_paths", {
+    path,
+    query,
+    sort,
+    desc,
+    collapsed,
+    password,
+  });
+}
+
 /** 读单个条目内容（默认上限 8MB），供预览面板使用。 */
 export function readEntry(
   path: string,
@@ -261,6 +280,19 @@ export function prefsGet(): Promise<import("./stores/prefs").Prefs> {
 /** 写偏好设置；返回回收过越界值的结果。 */
 export function prefsSet(prefs: import("./stores/prefs").Prefs): Promise<import("./stores/prefs").Prefs> {
   return invoke("prefs_set", { prefs });
+}
+
+/** 压缩密码存钥匙串，不进 prefs.json */
+export function passwordSaved(): Promise<boolean> {
+  return invoke("password_saved");
+}
+
+export function passwordSave(value: string): Promise<void> {
+  return invoke("password_save", { value });
+}
+
+export function passwordClear(): Promise<void> {
+  return invoke("password_clear");
 }
 
 /** 新开一个窗口；带 `path` 时新窗口直接打开它。 */

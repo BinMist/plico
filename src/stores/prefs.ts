@@ -35,8 +35,8 @@ export interface Prefs {
   symlinks: SymlinkPolicy;
   /** 分卷 MB，0 不分卷 */
   splitMb: number;
-  /** 压缩密码，空串不加密 */
-  password: string;
+  /** 压缩密码是否记在钥匙串里（明文不写进 prefs.json） */
+  rememberPassword: boolean;
 }
 
 /** 与 Rust `Prefs::default()` 保持一致：后端读不到文件时用的就是这套 */
@@ -55,7 +55,7 @@ export const DEFAULT_PREFS: Prefs = {
   solid: false,
   symlinks: "skip",
   splitMb: 0,
-  password: "",
+  rememberPassword: false,
 };
 
 interface State extends Prefs {
@@ -111,7 +111,7 @@ export const usePrefsStore = defineStore("prefs", {
         solid: this.solid,
         symlinks: this.symlinks,
         splitMb: this.splitMb,
-        password: this.password,
+        rememberPassword: this.rememberPassword,
       };
     },
   },

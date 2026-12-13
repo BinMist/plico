@@ -9,7 +9,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { extractArchive, listArchive, openEntryExternally, readArchiveInfo } from "./api";
+import { extractArchive, listAllPaths, listArchive, openEntryExternally, readArchiveInfo } from "./api";
 import type { ArchiveInfo, Entry, SortField } from "./types";
 import { basename, humanSize, ratio } from "./types";
 import { t } from "./i18n";
@@ -42,6 +42,7 @@ const selected = ref(-1);
 
 /** 选中项：文件是完整路径，目录带尾斜杠（后端按前缀带走整棵子树） */
 const picked = ref<string[]>([]);
+const selecting = ref(false);
 const pickedSet = computed(() => new Set(picked.value));
 const extracting = ref(false);
 const jobId = ref("");
@@ -255,6 +256,31 @@ async function listUnder(dir: string): Promise<string[]> {
     if (offset + limit >= page.total) break;
   }
   return out;
+}
+
+/** 全选：把当前视图（含筛选、折叠）里的文件一次勾上 */
+async function selectAll() {
+  if (!total.value || selecting.value) return;
+  selecting.value = true;
+  try {
+    const paths = await listAllPaths(
+      path.value,
+      query.value,
+      sort.value,
+      desc.value,
+      collapsed.value,
+      password.value || null,
+    );
+    picked.value = paths;
+  } catch (err) {
+    status.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    selecting.value = false;
+  }
+}
+
+function clearSelection() {
+  picked.value = [];
 }
 
 /** 取消父目录的时候要先把它的子项摊平，否则没法"少要一个" */
@@ -583,6 +609,14 @@ const header = computed(() => {
     <footer class="foot">
       <span class="foot-hint">{{ status || t("browse.hint") }}</span>
       <div class="foot-right">
+        <template v-if="total">
+          <button v-if="picked.length" class="ghost" type="button" @click="clearSelection">
+            {{ t("browse.clearSelection") }}
+          </button>
+          <button v-else class="ghost" type="button" :disabled="selecting" @click="selectAll">
+            {{ t("browse.selectAll") }}
+          </button>
+        </template>
         <span v-if="picked.length" class="picked">{{ t("browse.selected", { n: picked.length }) }}</span>
         <button v-if="picked.length" class="extract" :disabled="extracting" @click="extractSelected">
           {{ t("browse.extractSelected") }}
@@ -946,6 +980,21 @@ const header = computed(() => {
   font-size: 11px;
   cursor: default;
 }
+
+.ghost {
+  height: 20px;
+  padding: 0 8px;
+  margin-right: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 5px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 11px;
+  cursor: default;
+}
+
+.ghost:hover { background: rgba(255, 255, 255, 0.08); }
+.ghost:disabled { opacity: 0.45; }
 
 .extract:disabled {
   background: rgba(10, 132, 255, 0.45);

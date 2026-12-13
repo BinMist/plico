@@ -554,3 +554,24 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
 - `cargo test --workspace` 全绿（`plico-formats` 的 `p8.rs` 四项：`solid_7z_roundtrip`、`symlink_policies`、`store_symlink_rejected_for_zip`、`zip_aes_interop_with_7zz`；`plico` 侧 `legacy_level_maps_to_nearest_preset`），`npm run build`（vue-tsc）通过。
 - CLI：`PLICO_7ZZ=/tmp/7zun/7zz plic a /tmp/p8out.7z /tmp/p8src --solid --level 9` → `7zz l -slt` 得 `Solid = +`；同参数不加 `--solid` 得 `Solid = -`；解回后文件 `cmp` 一致。
 - GUI 端到端：设置里把格式切 7Z、档位拖到极限、打开固实，截图确认三处 UI；`prefs.json` 落盘 `level:4 / solid:true`；主窗「选择文件…」选两个 300 KB 随机文件压缩，产物 `归档.7z` 在 `7zz l -slt` 里是 `Solid = +`，条目 `a.bin`、`b.bin` 齐全；再把设置里的格式改回 ZIP，主窗口右上角徽标即时从 7Z 变 ZIP（跨窗口同步生效）。
+
+## P9 钥匙串、加密分卷、全选（2026-12-13）
+
+三件事一起做，都是「上一轮明确欠着」的：
+
+- **密码迁钥匙串**：`prefs.json` 不再存明文。Rust 侧新增 `src-tauri/src/keychain.rs`，走系统 `security` 命令（`add-generic-password -U` / `find-generic-password -w` / `delete-generic-password`），服务名 `app.plico.desktop`、账号 `compress-password`。没有引 `security-framework`：只有存/读/删三件事，多一个 FFI 依赖不值当，出问题还能在终端里照着复现。
+  - 偏好字段从 `password: String` 换成 `remember_password: bool`；压缩时前端**不传**密码，后端在 `create_archive` 里判 `rememberPassword` 再去钥匙串取。
+  - 旧数据迁移：`password` 字段保留成只读别名（`skip_serializing`），`load()` 读到非空就写进钥匙串、把文件重写一遍抹掉明文；`legacy_password_is_never_written_back` 测试盯着「序列化结果里不能有 password / 明文」。
+  - 设置面板：输入框变成「写入通道」，回车/失焦即存钥匙串并清空输入框；已保存时输入框显示「已保存在钥匙串，输入新密码可替换」，右侧多一个「清除」按钮。密码读写失败会在提示行里显示原因，不静默。
+- **加密 7z 分卷**：上一版这里是硬拒绝（「这种 7z 写入方式暂不支持分卷」）。现在 7zz 先写整包，`create()` 的统一后处理再按 `split` 切成 `.001/.002`，读取侧本来就是「按段拼接再解密」，所以两边自然对上。顺手把 `OutputFormat::SevenZ.supports_password()` 改成 true（能写靠的是内置 7zz，不是 sevenz-rust），并把删源从 writer 里挪回 `create()` 的统一后处理——切分完才删，中途失败不会丢源。
+  - `p9.rs` 的 `encrypted_7z_split_roundtrip`：1 MB 伪随机数据 + 512 KB 一段，断言切出 ≥2 段、每段不超限、整包已被删除、第一段当入口能列出条目并逐字节解对，错误的密码必须报错。
+- **P7c 的尾巴：全选 / 取消选择**：新命令 `archive_paths` 复用 `view_indices`，返回当前视图（筛选、排序、折叠都算）里的全部**文件**路径——目录不单独返回，勾选状态由子孙推出。底栏在 `total > 0` 时显示「全选」（已选状态换成「取消选择」）。
+  - 踩坑：完成文案原来先判 `outputs.length > 1` 再判 `parts > 1`，而分卷时 outputs 同样多于一条，于是「切成 2 段」被显示成「已分别创建 2 个包」。改成先判 `parts`，标题也把 `.001` 去掉，回到整包名。
+
+**验证**：
+
+- `cargo test --workspace` 全绿（新增 `p9.rs` 1 项、`prefs` 迁移测试 1 项），`npm run build` 通过，`.app` 重打包。
+- 迁移：手写 `password: "legacy-9000"` 进 `prefs.json` 再启动 → 文件里 `password` 键消失、`rememberPassword: true`，`security find-generic-password` 能读回 `legacy-9000`。
+- 端到端：设置里格式 7Z + 分卷 1 MB（偏好走 keychain 里的密码），主窗选三个 400 KB 文件压缩 → 产物 `归档.7z.001`（1 MB）与 `.002`（148 KB）；`7zz l -slt -plegacy-9000` 显示 `7zAES`、条目齐全；`7zz t -pwrong` 报错。
+- 全选：`/tmp/demo.zip`（101 条目，其中 12 个目录）点「全选」得「已选 89 项」，点「取消选择」回到 101 个条目。
+- 清除：设置里点「清除」后 `security find-generic-password` 报 item not found、`rememberPassword: false`。

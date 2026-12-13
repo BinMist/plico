@@ -5,9 +5,10 @@
  *
  * 每改一项就立刻落盘，没有「保存」按钮——macOS 上大部分偏好面板都这样。
  */
-import { onMounted, onUnmounted } from "vue";
+import { onMounted, onUnmounted, ref } from "vue";
 import { FORMATS } from "../formats";
 import { t } from "../i18n";
+import { passwordClear, passwordSave } from "../api";
 import { usePrefsStore } from "../stores/prefs";
 import type { ConflictPolicy, SymlinkPolicy } from "../stores/prefs";
 
@@ -52,8 +53,42 @@ function setSymlinks(value: string) {
   void prefs.patch({ symlinks: value as SymlinkPolicy });
 }
 
-function setPassword(value: string) {
-  void prefs.patch({ password: value });
+/**
+ * 密码不在 prefs 里：输入框只是「写入通道」，实际值存 macOS 钥匙串。
+ * 保存成功后 `prefs.rememberPassword` 变成 true，压缩时后端自己去钥匙串取。
+ */
+const passwordInput = ref("");
+const passwordBusy = ref(false);
+const passwordError = ref("");
+
+async function savePassword() {
+  const value = passwordInput.value.trim();
+  if (!value || passwordBusy.value) return;
+  passwordBusy.value = true;
+  passwordError.value = "";
+  try {
+    await passwordSave(value);
+    await prefs.patch({ rememberPassword: true });
+    passwordInput.value = "";
+  } catch (err) {
+    passwordError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    passwordBusy.value = false;
+  }
+}
+
+async function clearPassword() {
+  passwordBusy.value = true;
+  passwordError.value = "";
+  try {
+    await passwordClear();
+    await prefs.patch({ rememberPassword: false });
+    passwordInput.value = "";
+  } catch (err) {
+    passwordError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    passwordBusy.value = false;
+  }
 }
 
 /** 五档对应 Keka 的压缩方法：存储 / 快 / 正常 / 慢 / 极限 */
@@ -243,16 +278,29 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
         <div class="pref-col">
           <div class="col-head">
             <span class="pref-label">{{ t("settings.password") }}</span>
+            <button
+              v-if="prefs.rememberPassword"
+              class="link"
+              type="button"
+              :disabled="passwordBusy"
+              @click="clearPassword"
+            >
+              {{ t("settings.password.clear") }}
+            </button>
           </div>
           <input
             class="text"
             type="password"
             autocomplete="off"
             spellcheck="false"
-            :value="prefs.password"
-            @change="setPassword(($event.target as HTMLInputElement).value)"
+            :value="passwordInput"
+            :placeholder="prefs.rememberPassword ? t('settings.password.saved') : ''"
+            @input="passwordInput = ($event.target as HTMLInputElement).value"
+            @change="savePassword"
+            @keyup.enter="savePassword"
           />
-          <p class="col-tip">{{ t("settings.password.tip") }}</p>
+          <p v-if="passwordError" class="col-tip error">{{ passwordError }}</p>
+          <p v-else class="col-tip">{{ t("settings.password.tip") }}</p>
         </div>
 
         <label class="pref-row">
@@ -482,6 +530,20 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   &.pref-hint { margin: 0 0 8px; }
   font-size: 10px;
   color: rgba(255, 255, 255, 0.34);
+
+  &.error { color: #e07b6a; }
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 10px;
+  color: rgba(120, 170, 255, 0.85);
+  cursor: pointer;
+
+  &:hover { text-decoration: underline; }
+  &:disabled { opacity: 0.5; cursor: default; }
 }
 
 .sheet-foot {

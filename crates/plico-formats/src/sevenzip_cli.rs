@@ -197,7 +197,7 @@ pub fn write_with_7zz(
         }
     }
 
-    let mut report = CreateReport {
+    let report = CreateReport {
         files,
         bytes,
         dest: archive.clone(),
@@ -205,13 +205,7 @@ pub fn write_with_7zz(
         ..CreateReport::default()
     };
 
-    if options.delete_source {
-        for source in sources {
-            if remove_source(source).is_ok() {
-                report.deleted += 1;
-            }
-        }
-    }
+    // 删源交给 create() 的统一后处理：切分完才删，中途失败不会丢源
     Ok(report)
 }
 
@@ -299,13 +293,4 @@ fn measure(sources: &[PathBuf], exclude_mac: bool) -> Result<(usize, u64)> {
 
 fn is_mac_junk(name: &str) -> bool {
     name == ".DS_Store" || name == "__MACOSX" || name.starts_with("._")
-}
-
-fn remove_source(path: &Path) -> std::io::Result<()> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    }
 }
