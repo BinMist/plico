@@ -10,6 +10,11 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// RAR 分卷走「首卷交给 7zz」，materialize 只还原路径、不拼字节。
+fn head(dir: &PathBuf, name: &str) -> PathBuf {
+    plico_formats::materialize(&dir.join(name)).unwrap()
+}
+
 fn joined(dir: &PathBuf, name: &str) -> Vec<u8> {
     let path = dir.join(name);
     let merged = plico_formats::materialize(&path).unwrap();
@@ -29,32 +34,33 @@ fn dot_001_parts_join_in_order() {
 }
 
 #[test]
-fn rar_new_style_parts_recognized() {
+fn rar_new_style_parts_yield_head_volume() {
     let dir = temp_dir("part-rar");
     fs::write(dir.join("big.part1.rar"), b"11").unwrap();
     fs::write(dir.join("big.part2.rar"), b"22").unwrap();
-    assert_eq!(joined(&dir, "big.part1.rar"), b"1122");
 
-    // 打开第二段也要能从第一段拼起
-    assert_eq!(joined(&dir, "big.part2.rar"), b"1122");
+    // RAR 分卷不能拼接：卷头写着「后面还有卷」，只能把首卷交给 7zz 由它顺藤摸瓜
+    assert_eq!(head(&dir, "big.part1.rar"), dir.join("big.part1.rar"));
+    // 打开第二段也要还原到第一段
+    assert_eq!(head(&dir, "big.part2.rar"), dir.join("big.part1.rar"));
 }
 
 #[test]
-fn rar_new_style_zero_padded() {
+fn rar_new_style_zero_padded_head() {
     let dir = temp_dir("part-rar-pad");
     fs::write(dir.join("sd.part01.rar"), b"x").unwrap();
     fs::write(dir.join("sd.part02.rar"), b"y").unwrap();
-    assert_eq!(joined(&dir, "sd.part01.rar"), b"xy");
+    assert_eq!(head(&dir, "sd.part02.rar"), dir.join("sd.part01.rar"));
 }
 
 #[test]
-fn rar_old_style_volumes() {
+fn rar_old_style_volumes_head() {
     let dir = temp_dir("old-rar");
     fs::write(dir.join("old.rar"), b"head").unwrap();
     fs::write(dir.join("old.r00"), b"-r00").unwrap();
     fs::write(dir.join("old.r01"), b"-r01").unwrap();
-    assert_eq!(joined(&dir, "old.rar"), b"head-r00-r01");
-    assert_eq!(joined(&dir, "old.r01"), b"head-r00-r01");
+    assert_eq!(head(&dir, "old.rar"), dir.join("old.rar"));
+    assert_eq!(head(&dir, "old.r01"), dir.join("old.rar"));
 }
 
 #[test]

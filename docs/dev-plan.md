@@ -617,7 +617,7 @@ P7b 留下的第二个尾巴。之前把 `src/stores` 里的文件一条条勾�
   - 前端 `TaskStatus` 多一个 `paused`，任务行右侧多一颗 ⏸ / ▶，暂停时进度条保留、副标题写「已暂停 · 手头这一条写完就停住」；暂停中的任务仍占并发名额，恢复后重新 `pump()`。
 - **系统通知**：接入 `tauri-plugin-notification`，任务跑完且窗口不在前台时发一条（「已创建 x.zip」/「已解压 x.zip（N 个文件）」），前台就不打扰。首次触发会走 macOS 的授权提示。
 - **两个明确不做的**（这轮只给结论，不写代码）：
-  - **RAR 写入**：RAR 的压缩编码是 RARLAB 私有的，开源的 `7zz` 只能解不能压；要写得随包分发 RARLAB 的 `rar` 命令行（许可不允许随商业应用再分发）。所以 Plico 的定位仍是「RAR 只读」。Keka 能做 RAR 写入也是因为它调的是用户自己装的 `rar`。
+  - **RAR 写入**：RAR 的压缩编码是 RARLAB 私有的，开源的 `7zz` 只能解不能压；要写得随包分发 RARLAB 的 `rar` 命令行（许可不允许随商业应用再分发）。所以 Plico 不内置 RAR 写入。Keka 能做 RAR 写入也是因为它调的是用户自己装的 `rar`——这条已在 2026-12-14 跟进（见文末「RAR 写入」），做法与 Keka 一致：系统里有 `rar` 才提供这个格式。
   - **QuickLook 插件**：需要单独一个 `.appex` 扩展 target（Xcode 工程 + 扩展签名 + 系统注册），不是加个 Rust 模块能解决的；按现在的 ad-hoc 签名分发方式，装进去也不会被 QuickLook 认。放到有 Developer ID 之后再做。
 
 **验证**：
@@ -777,3 +777,29 @@ P7b 留下的第二个尾巴。之前把 `src/stores` 里的文件一条条勾�
 - 直解这条路没有逐条目记账，中断后账本里一条都没有，续传等于整包重来；要条目级续传得让 7zz 解到暂存再搬（`skip_entries` 存在时自动走那条）。
 - 固实（solid）7z 是一个大块，7zz 也只有一个线程在解，换过来只有常数级收益。
 - 符号链接由 7zz 按 Unix 语义还原（建真链接），纯 Rust 路径没有这条能力，两者行为不同。
+
+## RAR 写入（2026-12-14）
+
+RAR 是专有格式，7-Zip 只有解压代码（unRAR 许可也明令不许拿它重建压缩算法），所以写入这条唯一的路是**调 RARLAB 官方的 `rar` 命令行**。`rar` 的许可不允许随应用分发，因此做成「系统里装了就用、没装就不摆这个选项」：
+
+- 后端新增 `rar_cli.rs`：`find_rar()` 依次看 `PLICO_RAR_CLI` 环境变量 → 可执行文件同级 / `../Resources/rar` / `../Resources/binaries/rar` → `PATH` → `/opt/homebrew/bin/rar`、`/usr/local/bin/rar`、`/Applications/rar/rar`。找不齐就给一句能照做的提示（去 rarlab.com 下 macOS 版，或 `brew install --cask rar`），而不是笼统的「不支持」。
+- 新增命令 `rar_available`：前端拿它决定格式下拉里要不要出现 RAR（`formats.ts` 的 `FORMATS` 里已有这一项，`KekaWindow.vue` 与 `SettingsDialog.vue` 按可用性过滤）。
+- 写入在 `create_one` 里**提前分流**：`rar a -r -y -idp -m<N> [-s] [-ol] [-x…] [-p/-hp<secret>] [-v<bytes>b] <archive> <names…>`，cwd 切到源的父目录、名字按 `work_dir_and_names` 算，包里路径与 zip / 7z 一致（`docs/a.txt`）。分卷、固实、加密头全部由 `rar` 一次做完，不再走「写完再切分」那套后处理；`verify` 与 `delete_source` 在分支内自己收尾（失败会把已产出的卷一起删掉）。
+- 压缩等级 0–9 映射到 RAR 的 `-m0..-m5`：`min(5, level*5/9)`。符号链接 `Store` 的校验从「只允许 7z」放宽到「7z 或 rar」（`-ol`）。
+- **进度**：`rar` 没有百分比输出（`-idp` 在非 tty 下也只吐逐条 `Adding … OK`），因此按逐条命中累加文件数与字节，名字→大小的表在写之前先走一遍。
+- **分卷命名**：新版 `rar` 产出 `x.part1.rar`（不补零），老版是 `x.part001.rar`，收集时两种都认，`parts` 按实际卷数报给界面。
+
+顺手修的两个读侧问题（都是这轮实测撞出来的）：
+
+- `materialize` 之前把 RAR 分卷**拼成一个大文件**再读，而 RAR 卷头写着「后面还有卷」，拼出来的东西 7zz 直接报头错。改为 `rar_volume_head()` 还原到首卷（`.part1.rar` / `.part001.rar` / `.r00` 前面那个 `.rar`），交给 7zz 自己顺着读。
+- `rar_reader::run`（列目录、校验）还在用「裸 `-p` + stdin」递密码，等于加密头包永远解不开；改成 `-p<secret>`。另外条目加密但没给密码时**直接报缺密码**，不再让 7zz 去读终端（非交互下会吐一句 `Break signaled`）。
+
+测试：`crates/plico-formats/tests/rar_write.rs` 四例——写成普通包并读回（含空目录）、内容加密 + `-hp` 加密头（对/错密码）、分卷（`.part1.rar` 命名 + 从首卷读回 4 MB）、找不到 `rar` 时的提示文案。没装 `rar` 的机器上这些用例自动跳过（`PLICO_RAR_CLI=/path/to/rar` 才跑）；`p13` 里三例分卷识别随之改成断言「返回首卷路径」而不是「拼字节」。
+
+实测（`/tmp/rarlab/rar`，RAR 7.12 trial）：`docs/` 打成 `a.rar` 后 7zz 能列能解、空目录保留；12 MB 随机数据 `--split 5m` 切成 `sp.part1..3.rar`，从首卷解回 12,000,000 字节且 CRC 对；`--encrypt-header` 的包不给密码时报 `PasswordRequired`、错密码报 `BadPassword`、对密码正常解出 2 个文件。GUI 侧 RAR 选项只在 `rar_available` 为真时出现，本机没装 `rar` 所以界面默认看不到这一项（用 `PLICO_RAR_CLI` 指到试用版可验证）。
+
+已知边界：
+
+- 没有 `rar` 就没有 RAR 写入，这是许可决定的，不是实现取舍；要随包分发得先换掉 RARLAB 的授权。
+- `rar` 的 `-v` 只按字节算，界面上「5 MB」这类档位会精确传 `-v5242880b`，与 7z 的进位方式略有差别。
+- RAR 分卷不能像 zip / 7z 那样自己切（卷格式有内部交叉引用），所以「分卷」在 RAR 下完全交给 `rar`，7z 那条的 `split_archive` 后处理对它不生效。

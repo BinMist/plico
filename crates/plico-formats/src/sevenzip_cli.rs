@@ -224,7 +224,7 @@ fn parse_percent(line: &[u8]) -> Option<u64> {
 }
 
 /// 决定 7zz 的工作目录和要传的参数名。
-fn work_dir_and_names(sources: &[PathBuf]) -> Result<(PathBuf, Vec<String>)> {
+pub(crate) fn work_dir_and_names(sources: &[PathBuf]) -> Result<(PathBuf, Vec<String>)> {
     if sources.is_empty() {
         return Err(PlicoError::Other("没有要归档的文件".to_string()));
     }
@@ -291,6 +291,6 @@ fn measure(sources: &[PathBuf], exclude_mac: bool) -> Result<(usize, u64)> {
     Ok((files, bytes))
 }
 
-fn is_mac_junk(name: &str) -> bool {
+pub(crate) fn is_mac_junk(name: &str) -> bool {
     name == ".DS_Store" || name == "__MACOSX" || name.starts_with("._")
 }

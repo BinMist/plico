@@ -1,6 +1,7 @@
 //! 各格式的具体实现。一个格式一个文件，加新格式时按同样结构扩展。
 
 mod create;
+pub mod rar_cli;
 mod rar_reader;
 mod sevenzip_cli;
 mod sevenz_reader;
@@ -153,6 +154,55 @@ fn split_parts(path: &Path) -> Option<Vec<PathBuf>> {
     None
 }
 
+/// 分卷 RAR 的首卷：`a.part1.rar` 就是首卷，`a.r00` 则要找同目录的 `a.rar`。
+/// 不是分卷 RAR 就返回 None。
+fn rar_volume_head(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_string_lossy().to_string();
+    let lower = name.to_ascii_lowercase();
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+
+    // a.part1.rar / a.part001.rar（含打开的是第 N 卷的情况）
+    if lower.ends_with(".rar") {
+        if let Some(at) = lower.rfind(".part") {
+            let digits = &lower[at + 5..lower.len() - 4];
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                let stem = &name[..at];
+                let width = digits.len();
+                for index in 1..10_000 {
+                    let padded = parent.join(format!("{stem}.part{index:0width$}.rar"));
+                    let plain = parent.join(format!("{stem}.part{index}.rar"));
+                    let candidate = if padded.exists() { padded } else { plain };
+                    if candidate.exists() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+        // 老式跨卷：a.rar + a.r00 + a.r01…，同样交给 7zz 自己顺着读
+        let stem = &name[..name.len() - 4];
+        if parent.join(format!("{stem}.r00")).exists() {
+            return Some(path.to_path_buf());
+        }
+        return None;
+    }
+
+    // a.r00 / a.r01 …：首卷是 a.rar
+    let bytes = lower.as_bytes();
+    if lower.len() >= 5
+        && bytes[lower.len() - 4] == b'.'
+        && bytes[lower.len() - 3] == b'r'
+        && bytes[lower.len() - 2].is_ascii_digit()
+        && bytes[lower.len() - 1].is_ascii_digit()
+    {
+        let head = parent.join(format!("{}.rar", &name[..name.len() - 4]));
+        if head.exists() {
+            return Some(head);
+        }
+    }
+
+    None
+}
+
 /// `a.zip.z01` / `a.z01` / `a.z07` 都算：返回去掉 `.zNN` 的基名（保留原始大小写）。
 fn zip_volume_stem(name: &str) -> Option<&str> {
     if name.len() < 5 {
@@ -178,6 +228,11 @@ fn zip_volume_stem(name: &str) -> Option<&str> {
 ///
 /// 结果按“段路径 + 段长度 + 修改时间”缓存，同一份分卷反复打开不会重复拼接。
 pub fn materialize(path: &Path) -> Result<PathBuf> {
+    // RAR 分卷不能拼接：每卷头部写着「后面还有卷」，拼成一个大文件反而读不了，
+    // 而 7zz 自己就会顺着 `.part1.rar` / `.r00` 往下找，直接把首卷给它。
+    if let Some(head) = rar_volume_head(path) {
+        return Ok(head);
+    }
     let Some(parts) = split_parts(path) else {
         return Ok(path.to_path_buf());
     };

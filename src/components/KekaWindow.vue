@@ -8,7 +8,7 @@
  */
 import { computed, nextTick, onMounted, ref } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
-import { openBrowse, pickArchive, pickFiles } from "../api";
+import { openBrowse, pickArchive, pickFiles, rarAvailable } from "../api";
 import { usePrefsStore } from "../stores/prefs";
 import { useTasksStore } from "../stores/tasks";
 import { usePresetsStore } from "../stores/presets";
@@ -27,6 +27,9 @@ const version = ref("");
 onMounted(async () => {
   void presets.load();
   void tasks.scanPending();
+  void rarAvailable()
+    .then((ready) => (rarReady.value = ready))
+    .catch(() => (rarReady.value = false));
   try {
     version.value = await getVersion();
   } catch {
@@ -85,7 +88,13 @@ async function removePreset(preset: Preset) {
   await presets.remove(preset.id);
 }
 
-const FORMATS = ["7z", "zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst"] as const;
+// rar 要系统里装了 RARLAB 的 `rar` 才写得出来，没装就不摆这个选项
+const rarReady = ref(false);
+const FORMATS = computed(() =>
+  (["7z", "zip", "rar", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst"] as const).filter(
+    (format) => format !== "rar" || rarReady.value,
+  ),
+);
 
 const currentFormat = computed(() => prefs.defaultFormat || "zip");
 

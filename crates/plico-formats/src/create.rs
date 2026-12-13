@@ -15,6 +15,8 @@ use plico_core::{PlicoError, Progress, Result};
 pub enum OutputFormat {
     Zip,
     SevenZ,
+    /// RAR5。只能靠 RARLAB 的 `rar` 命令行写，7-Zip 写不了。
+    Rar,
     Tar,
     TarGz,
     TarBz2,
@@ -32,6 +34,7 @@ impl OutputFormat {
         match self {
             OutputFormat::Zip => "zip",
             OutputFormat::SevenZ => "7z",
+            OutputFormat::Rar => "rar",
             OutputFormat::Tar => "tar",
             OutputFormat::TarGz => "tar.gz",
             OutputFormat::TarBz2 => "tar.bz2",
@@ -57,7 +60,10 @@ impl OutputFormat {
     /// 7z 的 AES 写入 sevenz-rust 0.6 不提供，但内置 7zz 能写，所以 7z 也算支持——
     /// 实际走 `write_with_7zz`，没装 7-Zip 会在那一步报错。tar 家族本身没有加密概念。
     pub fn supports_password(self) -> bool {
-        matches!(self, OutputFormat::Zip | OutputFormat::SevenZ)
+        matches!(
+            self,
+            OutputFormat::Zip | OutputFormat::SevenZ | OutputFormat::Rar
+        )
     }
 
     /// 文件选择器里的扩展名列表。
@@ -65,6 +71,7 @@ impl OutputFormat {
         match self {
             OutputFormat::Zip => &["zip"],
             OutputFormat::SevenZ => &["7z"],
+            OutputFormat::Rar => &["rar"],
             OutputFormat::Tar => &["tar"],
             OutputFormat::TarGz => &["tar.gz", "tgz"],
             OutputFormat::TarBz2 => &["tar.bz2", "tbz2"],
@@ -93,6 +100,8 @@ impl OutputFormat {
             OutputFormat::TarZst
         } else if name.ends_with(".7z") {
             OutputFormat::SevenZ
+        } else if name.ends_with(".rar") {
+            OutputFormat::Rar
         } else if name.ends_with(".tar") {
             OutputFormat::Tar
         } else if name.ends_with(".gz") || name.ends_with(".tgz") {
@@ -460,6 +469,30 @@ fn create_one(
         return write_stream(archive, sources, options, on_progress, should_cancel);
     }
 
+    // RAR 只能交给 rar 命令行：分卷、固实、加密头它一次做完，
+    // 不再走 create_one 后面那套「写完再切分」的后处理
+    if options.format == OutputFormat::Rar {
+        let mut report =
+            crate::rar_cli::write_with_rar(archive, sources, options, on_progress, should_cancel)?;
+        if options.verify {
+            let password = options.password.as_deref().filter(|p| !p.is_empty());
+            if let Err(err) = crate::verify(&report.dest, password, &mut |_| {}, should_cancel) {
+                for output in &report.outputs {
+                    let _ = fs::remove_file(output);
+                }
+                return Err(err);
+            }
+        }
+        if options.delete_source {
+            for source in sources {
+                if remove_source(source).is_ok() {
+                    report.deleted += 1;
+                }
+            }
+        }
+        return Ok(report);
+    }
+
     // 绝不覆盖已有文件：同名时落为 `p3src (1).zip`
     let archive = resolve_output_path(archive);
     let archive = archive.as_path();
@@ -506,9 +539,11 @@ fn create_one(
         && (options.password.as_deref().map(|p| !p.is_empty()).unwrap_or(false)
             || options.solid
             || options.symlinks == SymlinkPolicy::Store);
-    if options.symlinks == SymlinkPolicy::Store && options.format != OutputFormat::SevenZ {
+    if options.symlinks == SymlinkPolicy::Store
+        && !matches!(options.format, OutputFormat::SevenZ | OutputFormat::Rar)
+    {
         return Err(PlicoError::Other(
-            "只有 7z 能保留符号链接，其他格式请选「跳过」或「跟随目标」".to_string(),
+            "只有 7z 与 rar 能保留符号链接，其他格式请选「跳过」或「跟随目标」".to_string(),
         ));
     }
 
@@ -551,10 +586,14 @@ fn create_one(
             on_progress,
             should_cancel,
         ),
-        // 单文件流在上面已经分流，走到这里说明逻辑被改坏了
-        OutputFormat::Gz | OutputFormat::Bz2 | OutputFormat::Xz | OutputFormat::Zstd => Err(
-            PlicoError::Other("单文件流应由 write_stream 处理".to_string()),
-        ),
+        // 单文件流与 RAR 都在上面分流了，走到这里说明逻辑被改坏了
+        OutputFormat::Gz
+        | OutputFormat::Bz2
+        | OutputFormat::Xz
+        | OutputFormat::Zstd
+        | OutputFormat::Rar => Err(PlicoError::Other(
+            "单文件流与 RAR 应由各自的 writer 处理".to_string(),
+        )),
         OutputFormat::Tar
         | OutputFormat::TarGz
         | OutputFormat::TarBz2

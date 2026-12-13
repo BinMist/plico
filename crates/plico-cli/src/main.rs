@@ -64,17 +64,17 @@ enum Command {
         archive: PathBuf,
         #[arg(required = true)]
         sources: Vec<PathBuf>,
-        /// 输出格式：zip / 7z / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / gz / bz2 / xz / zst，
+        /// 输出格式：zip / 7z / rar / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / gz / bz2 / xz / zst，
         /// 默认按归档扩展名推断
         #[arg(long, value_name = "FORMAT")]
         format: Option<String>,
         /// 压缩等级 0–9，0 表示只存储不压缩
         #[arg(long, default_value_t = 6)]
         level: u32,
-        /// 加密密码，只有 zip 支持（AES-256）
+        /// 加密密码（zip 用 AES-256，7z 用 AES-256，rar 用 -p / -hp）
         #[arg(short = 'p', long)]
         password: Option<String>,
-        /// 分卷大小，如 5M / 500K；产物为 xxx.001、xxx.002…
+        /// 分卷大小，如 5M / 500K；7z / zip 产物为 xxx.001…，rar 为 xxx.part1.rar…
         #[arg(long, value_name = "SIZE", value_parser = parse_size)]
         split: Option<u64>,
         /// 不跳过 .DS_Store / ._* / __MACOSX，默认是跳过的
@@ -92,10 +92,10 @@ enum Command {
         /// 7z 固实压缩（-ms=on），产物更小、压缩更慢
         #[arg(long)]
         solid: bool,
-        /// 7z 连文件名一起加密（-mhe=on），需要同时给密码
+        /// 连文件名一起加密（7z 的 -mhe=on / rar 的 -hp），需要同时给密码
         #[arg(long)]
         encrypt_header: bool,
-        /// 符号链接：skip 跳过（默认）/ store 保留链接（仅 7z）/ follow 跟随目标
+        /// 符号链接：skip 跳过（默认）/ store 保留链接（仅 7z 与 rar）/ follow 跟随目标
         #[arg(long, value_name = "POLICY", default_value = "skip")]
         symlinks: String,
     },
@@ -364,6 +364,7 @@ fn run(cli: Cli) -> plico_core::Result<ExitCode> {
             let output_format = match format.as_deref() {
                 Some("zip") => OutputFormat::Zip,
                 Some("7z") => OutputFormat::SevenZ,
+                Some("rar") => OutputFormat::Rar,
                 Some("tar") => OutputFormat::Tar,
                 Some("tar.gz") | Some("tgz") => OutputFormat::TarGz,
                 Some("tar.bz2") | Some("tbz2") => OutputFormat::TarBz2,

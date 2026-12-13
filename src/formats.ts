@@ -3,7 +3,7 @@ export interface FormatMeta {
   value: CreateFormatValue;
   /** 扩展名（tar.gz 这种是两段） */
   ext: string;
-  /** 加密只对 zip 有效 */
+  /** 加密是否可用（zip / 7z / rar） */
   secret: boolean;
   /** 图标底色，沿用 Keka 那种“一种格式一个色”的观感 */
   color: string;
@@ -14,6 +14,7 @@ export interface FormatMeta {
 export type CreateFormatValue =
   | "zip"
   | "7z"
+  | "rar"
   | "tar"
   | "tar.gz"
   | "tar.bz2"
@@ -24,12 +25,19 @@ export const FORMATS: FormatMeta[] = [
   { value: "zip", ext: "zip", secret: true, color: "#3b82f6", short: "ZIP" },
   // 7z 加密写入走随包的 7zz 二进制（sevenz-rust 自己写不了加密包）
   { value: "7z", ext: "7z", secret: true, color: "#8b6f47", short: "7Z" },
+  // rar 写入只能调 RARLAB 的 `rar` 命令行，系统里没装时这一项会被过滤掉
+  { value: "rar", ext: "rar", secret: true, color: "#7c5cbf", short: "RAR" },
   { value: "tar", ext: "tar", secret: false, color: "#5cb85c", short: "TAR" },
   { value: "tar.gz", ext: "tar.gz", secret: false, color: "#d9534f", short: "GZ" },
   { value: "tar.bz2", ext: "tar.bz2", secret: false, color: "#8e6bbf", short: "BZ2" },
   { value: "tar.xz", ext: "tar.xz", secret: false, color: "#2fa8a0", short: "XZ" },
   { value: "tar.zst", ext: "tar.zst", secret: false, color: "#c9a227", short: "ZST" },
 ];
+
+/** 系统里装了 `rar` 才能写的格式；界面上据此隐藏对应选项。 */
+export function needsRarCli(value: CreateFormatValue): boolean {
+  return value === "rar";
+}
 
 /** 剥掉格式后缀，`p3src.tar.gz` → `p3src` */
 export function stemOf(path: string): string {

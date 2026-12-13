@@ -597,6 +597,15 @@ fn archive_entry(
     })
 }
 
+/// 系统里有没有能写 RAR 的 `rar` 命令行。
+///
+/// RAR 是专有格式，7-Zip 只能读不能写，RARLAB 的 `rar` 又不能随包分发
+/// （许可不允许），所以这条只用来决定界面上「RAR」这一项显不显示。
+#[tauri::command]
+fn rar_available() -> bool {
+    plico_formats::rar_cli::find_rar().is_some()
+}
+
 /// 通知授权状态；`request` 为真时先弹一次系统授权框。
 #[tauri::command]
 fn notification_permission(request: bool) -> String {
@@ -1047,6 +1056,7 @@ fn create_archive(
     let output_format = match format.as_str() {
         "zip" => plico_formats::OutputFormat::Zip,
         "7z" => plico_formats::OutputFormat::SevenZ,
+        "rar" => plico_formats::OutputFormat::Rar,
         "tar" => plico_formats::OutputFormat::Tar,
         "tar.gz" => plico_formats::OutputFormat::TarGz,
         "tar.bz2" => plico_formats::OutputFormat::TarBz2,
@@ -1823,6 +1833,7 @@ pub fn run() {
             jobs_resume,
             jobs_drop,
             notification_permission,
+            rar_available,
             open_notification_settings,
             cancel_job,
             pause_job,

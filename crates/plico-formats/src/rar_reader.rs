@@ -45,19 +45,17 @@ fn run(args: &[&str], password: Option<&str>) -> Result<Output> {
     let cli = cli()?;
     let mut command = Command::new(&cli);
     command.args(args);
-    if password.is_some() {
-        // `-p` 不带值：从 stdin 读，密码不会出现在 ps 里
-        command.arg("-p");
+    if let Some(secret) = password {
+        // 7zz 不带值的 `-p` 只认终端，管道喂 stdin 会被当成空密码（exit 2），
+        // 所以只能拼进参数；代价是密码对 `ps` 可见，与 7-Zip 官方命令行一致
+        command.arg(format!("-p{secret}"));
     }
     command
-        .stdin(Stdio::piped())
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = command.spawn().map_err(PlicoError::Io)?;
-    if let (Some(mut stdin), Some(secret)) = (child.stdin.take(), password) {
-        let _ = writeln!(stdin, "{secret}");
-    }
+    let child = command.spawn().map_err(PlicoError::Io)?;
     let output = child.wait_with_output().map_err(PlicoError::Io)?;
     Ok(Output {
         success: output.status.success(),
@@ -247,6 +245,17 @@ impl RarReader {
             .filter(|e| !e.is_dir && options.accepts(&e.path))
             .map(|e| e.size)
             .sum();
+
+        // 条目加密但没给密码：直接报缺密码。交给 7zz 它会去读终端，
+        // 非交互下报出来的是一句没头没脑的 “Break signaled”
+        if options.password.as_deref().unwrap_or("").is_empty()
+            && self
+                .entries
+                .iter()
+                .any(|e| e.encrypted && !e.is_dir && options.accepts(&e.path))
+        {
+            return Err(PlicoError::PasswordRequired);
+        }
 
         // 交给 7zz 一次解到暂存目录：RAR 常是 solid 的，逐条起进程会反复重解同一段。
         // 真正落盘仍由 plico-core 完成（路径净化 + 冲突策略都在那一步）。

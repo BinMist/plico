@@ -7,6 +7,7 @@
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { FORMATS } from "../formats";
+import { rarAvailable } from "../api";
 import { t } from "../i18n";
 import { notificationPermission, openNotificationSettings, passwordClear, passwordSave } from "../api";
 import { usePrefsStore } from "../stores/prefs";
@@ -43,6 +44,17 @@ async function fixNotif() {
 }
 
 onMounted(() => void refreshNotif());
+
+// rar 只有装了 RARLAB 的 `rar` 才写得出来，没装就不列出来
+const rarReady = ref(false);
+onMounted(() => {
+  void rarAvailable()
+    .then((ready) => (rarReady.value = ready))
+    .catch(() => (rarReady.value = false));
+});
+const formats = computed(() =>
+  FORMATS.filter((item) => item.value !== "rar" || rarReady.value),
+);
 
 const TEMP_OPTIONS = [
   { value: 0, label: () => t("settings.tempKeep.never") },
@@ -255,7 +267,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
             :value="prefs.defaultFormat"
             @change="setFormat(($event.target as HTMLSelectElement).value)"
           >
-            <option v-for="item in FORMATS" :key="item.value" :value="item.value">
+            <option v-for="item in formats" :key="item.value" :value="item.value">
               {{ item.value.toUpperCase() }}
             </option>
           </select>

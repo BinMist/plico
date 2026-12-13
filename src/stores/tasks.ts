@@ -144,6 +144,7 @@ function archiveStem(path: string): string {
 const EXT_OF: Record<CreateFormat, string> = {
   zip: ".zip",
   "7z": ".7z",
+  rar: ".rar",
   tar: ".tar",
   "tar.gz": ".tar.gz",
   "tar.bz2": ".tar.bz2",

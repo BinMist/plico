@@ -28,7 +28,7 @@ cargo run -p plico-cli -- l tests/fixtures/sample.zip
 
 ## 已完成 / 未完成
 
-- 已完成：任务可暂停/恢复、完成时发系统通知（窗口不在前台才打扰）、7z 可连文件名一起加密；zip 条目名兼容 GBK（Windows 打包的中文名不再乱码）；解压还原修改时间与执行位、空目录不丢、重名时整个根目录一起改名；支持 WinRAR 的 `.part1.rar` / `.z01+.zip` / `.r00` 分卷命名，撞名可以选「每次都问我」，「解压到…」可自选落点；读取覆盖 zip / 7z / tar 家族 / gz / bz2 / xz / zst / RAR（含 `-mhe=on` 加密头），写入 zip（AES-256）/ 7z（含加密）/ tar 家族 / 单文件流；Keka 形态的任务队列、拖入即压/解、格式下拉、多任务并行与取消、完成即在访达中定位；独立设置窗口（语言、同名策略、默认格式、压缩方法滑杆、分卷、密码、排除 Mac 元数据、校验、启动检查更新、临时目录保留）；中英双语；应用内自动更新；dmg 分发；访达扩展；CLI 与 GUI 同源。
+- 已完成：任务可暂停/恢复、完成时发系统通知（窗口不在前台才打扰）、7z 可连文件名一起加密；zip 条目名兼容 GBK（Windows 打包的中文名不再乱码）；解压还原修改时间与执行位、空目录不丢、重名时整个根目录一起改名；支持 WinRAR 的 `.part1.rar` / `.z01+.zip` / `.r00` 分卷命名，撞名可以选「每次都问我」，「解压到…」可自选落点；读取覆盖 zip / 7z / tar 家族 / gz / bz2 / xz / zst / RAR（含 `-mhe=on` 加密头与分卷），写入 zip（AES-256）/ 7z（含加密）/ RAR（需系统装有 RARLAB 的 `rar` 命令行）/ tar 家族 / 单文件流；Keka 形态的任务队列、拖入即压/解、格式下拉、多任务并行与取消、完成即在访达中定位；独立设置窗口（语言、同名策略、默认格式、压缩方法滑杆、分卷、密码、排除 Mac 元数据、校验、启动检查更新、临时目录保留）；中英双语；应用内自动更新；dmg 分发；访达扩展；CLI 与 GUI 同源。
 - 未完成：签名公证（要 Apple Developer ID，当前 ad-hoc 签名）、Intel Mac 构建、Windows 版本。见 `docs/dev-plan.md`。
 
 ## 主窗口
@@ -119,7 +119,7 @@ scripts/release.sh
 
 **7-Zip 23.01（`7zz`，universal 二进制，5.4MB）** — 用于 7z 的加密写入与 RAR / RAR5 的读取，其余格式全走 Rust 实现。许可为 LGPL-2.1（大部分代码）+ 带 unRAR 限制的 LGPL（少量代码）+ BSD 3-clause，官方许可文本随包放在 `Contents/Resources/binaries/7zz-License.txt`，LGPL-2.1 全文放在同目录 `LGPL-2.1.txt`。源码可从 <https://www.7-zip.org/a/7z2301-src.7z> 取得；需要替换 7-Zip 版本时，换 `src-tauri/binaries/` 下的 `7zz` 与两份许可文本即可，`scripts/build-finder-sync.sh` 会重签内层二进制。
 
-两条限制需要一直遵守：unRAR 源码不能用来重建 RAR 压缩算法（所以 Plico 只读 RAR，不提供 RAR 写入）；改动了 7-Zip 的话不能以 7-Zip 之名继续分发。Plico 只用子进程调用 `7zz`，没有链接它的代码，主体仍是 MIT/Apache 双许可。
+两条限制需要一直遵守：unRAR 源码不能用来重建 RAR 压缩算法（所以 Plico 自己不写 RAR——RAR 写入调的是 RARLAB 官方的 `rar` 命令行，装没装由系统决定）；改动了 7-Zip 的话不能以 7-Zip 之名继续分发。Plico 只用子进程调用 `7zz`，没有链接它的代码，主体仍是 MIT/Apache 双许可。
 
 体积上，`7zz` 占 app 体积的三分之一（成品约 18MB，压缩后 dmg 约 8MB）。
 

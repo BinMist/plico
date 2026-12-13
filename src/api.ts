@@ -183,6 +183,11 @@ export async function pickSavePath(
 }
 
 /** 目标同名时后端会加序号，这里问一下最终路径。 */
+/** 系统里有没有能写 RAR 的 `rar` 命令行（RARLAB 的，不能随包分发）。 */
+export function rarAvailable(): Promise<boolean> {
+  return invoke<boolean>("rar_available");
+}
+
 export function resolveArchivePath(dest: string): Promise<string> {
   return invoke<string>("resolve_archive_path", { dest });
 }
@@ -190,6 +195,7 @@ export function resolveArchivePath(dest: string): Promise<string> {
 export type CreateFormat =
   | "zip"
   | "7z"
+  | "rar"
   | "tar"
   | "tar.gz"
   | "tar.bz2"
