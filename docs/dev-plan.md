@@ -535,3 +535,22 @@ workspace 建好，Tauri 起窗口，`plico-core` 能识别格式并列出 zip �
 - 踩坑二：完成文案最初拼的是 `basename(archive)`，于是「已解压 4 个文件到 demo.zip」——目标其实是文件夹，改成 `archiveStem() + "/"`。
 - 踩坑三：平铺模式一度显示「已解压 1 个文件到 tmp」（父目录名），没有信息量；改成不带目标的 `browse.extractedFlat`。顺手删掉三个加了没用上的 i18n 键（`browse.selectAll` / `browse.clearSelection` / `browse.everything`）。
 - 验证：`npm run build` 通过、`.app` 重打包；`/tmp/demo.zip` 上「勾 stores 整选 → 取消 prefs.ts」得「已选 2 项」，产物只有 `src/stores/{tasks,update}.ts`；再叠勾 `src/App.vue` 解压得「已解压 4 个文件到 demo/」，`/tmp/demo/demo/src/App.vue` 与 stores 两个文件齐全；关掉 `extractIntoFolder` 后勾 `d` 目录解压，产物在 `/tmp/d/b.txt`（就地平铺）。
+
+## P8 引擎参数对齐 Keka（2026-12-13）
+
+依据是 `docs/keka-reverse-analysis.md` 里从 `keka7zz` 二进制 strings 挖出来的参数模板：能落的四项全落了，落不了的记下原因。
+
+- **压缩五档**：设置里从连续 0–9 改成 Keka 那套跳档 `0/1/3/5/7/9`（存储 / 快 / 正常 / 慢 / 极限）。前端 `LEVEL_PRESETS` 只做映射，`prefs.level` 存 0–4 的档位号；Rust `sanitize()` 把旧版本存的 0–9（含 6、8 这类跳档外的值）按最近档折回，9→4、7|8→3、3..=6→2、2→1，其余→0。既有 `prefs.json` 不用手改。
+- **固实压缩 `-ms=on/off`**：新增 `solid` 开关，只对 7z 有意义。开着时压缩走内置 7zz（`write_with_7zz`），关着仍走纯 Rust writer。开关旁有一行提示说明「体积更小、压缩更慢」。
+- **符号链接 `-snl` / 跟随**：新增 `SymlinkPolicy{Skip, Store, Follow}`。跳过 = 只记进 `skipped`；保留链接 = `-snl`（只有 7z 能写，其它格式选它直接报错）；跟随目标 = 用 `fs::metadata` 取目标真身写进包，断链算跳过，目录跟随有 `MAX_FOLLOW_DEPTH=64` 与 canonical 集合防环。**踩坑**：canonical 路径入集合后递归结束必须 `remove`，否则同源的真目录会被先到的链接占位而整棵漏掉——这条是 `p8.rs` 的 `symlink_policies` 测试抓出来的。
+- **AES zip 互操作**：我们写 `-mem=AES256` 的 zip，7zz `t -p` 能验；7zz 写的 AES zip 我们也能解。写成双向测试 `zip_aes_interop_with_7zz`，避免以后只测自己那一半。
+- **`-myv=1900` 没跟（重要）**：Keka 参数里有它，但本机 7-Zip 23.01 对 `-myv=1900 / 19.00 / 21.07` 在 `a` 命令下一律回 `E_INVALIDARG`，`7zz -h` 里也搜不到该选项；24.09 的下载源返回的又不是归档。结论是这参数只对 Keka 自己那份 fork 生效，照抄会把压缩写崩，因此实现里**不放**，只留在这份文档与测试注释里。
+- **分卷 × 新路径**：分卷 + 固实/保留链接（都要走 7zz writer）目前不支持，会明确报「这种 7z 写入方式暂不支持分卷」，不静默降级。
+- **偏好跨窗口同步**：设置窗口和主窗口是两个 WebView 上下文，原来改完默认格式，主窗口顶部按钮还显示旧值、而压缩已按新值走，界面与行为对不上。后端 `prefs_set` 成功后 `emit("prefs://changed", prefs)`，前端 `App.vue` 收到就 `prefs.apply()`，主窗口的格式徽标、浏览窗口的解压目标都即时刷新。
+- **`plico://settings`**：顺手补的 URL 动作。之前用 `open "plico://settings"` 会弹「不认识的动作：settings」，现在直接开设置窗口，方便脚本/快捷指令。
+
+**验证**：
+
+- `cargo test --workspace` 全绿（`plico-formats` 的 `p8.rs` 四项：`solid_7z_roundtrip`、`symlink_policies`、`store_symlink_rejected_for_zip`、`zip_aes_interop_with_7zz`；`plico` 侧 `legacy_level_maps_to_nearest_preset`），`npm run build`（vue-tsc）通过。
+- CLI：`PLICO_7ZZ=/tmp/7zun/7zz plic a /tmp/p8out.7z /tmp/p8src --solid --level 9` → `7zz l -slt` 得 `Solid = +`；同参数不加 `--solid` 得 `Solid = -`；解回后文件 `cmp` 一致。
+- GUI 端到端：设置里把格式切 7Z、档位拖到极限、打开固实，截图确认三处 UI；`prefs.json` 落盘 `level:4 / solid:true`；主窗「选择文件…」选两个 300 KB 随机文件压缩，产物 `归档.7z` 在 `7zz l -slt` 里是 `Solid = +`，条目 `a.bin`、`b.bin` 齐全；再把设置里的格式改回 ZIP，主窗口右上角徽标即时从 7Z 变 ZIP（跨窗口同步生效）。

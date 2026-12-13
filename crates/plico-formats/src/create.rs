@@ -106,11 +106,27 @@ impl OutputFormat {
     }
 }
 
+/// 符号链接怎么处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SymlinkPolicy {
+    /// 不写入（默认）：链接可能成环，也可能把归档外的文件带进来
+    Skip,
+    /// 原样保留成链接（只有 7z 支持，走 7zz 的 `-snl`）
+    Store,
+    /// 跟随到目标，按普通文件/目录收（7zz 的默认行为也是这个）
+    Follow,
+}
+
 #[derive(Debug, Clone)]
 pub struct CreateOptions {
     pub format: OutputFormat,
     /// 压缩等级 0–9，zip 的 deflate 与各 tar 层共用；tar / 7z 尽力而为。
     pub level: u32,
+    /// 7z 固实压缩：开着走 7zz 的 `-ms=on`，关着用内置 writer（非固实）
+    pub solid: bool,
+    /// 符号链接策略，见 [`SymlinkPolicy`]
+    pub symlinks: SymlinkPolicy,
     pub preserve_mode: bool,
     /// 只对 zip 生效：AES-256 加密条目（`aes-crypto`）。
     pub password: Option<String>,
@@ -134,6 +150,8 @@ impl Default for CreateOptions {
         Self {
             format: OutputFormat::Zip,
             level: 6,
+            solid: false,
+            symlinks: SymlinkPolicy::Skip,
             preserve_mode: true,
             password: None,
             split: None,
@@ -421,6 +439,8 @@ fn create_one(
         ..CreateReport::default()
     };
 
+    // 跟随链接时用来挡环：已进过的目录不再进第二次
+    let mut visited: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     for source in sources {
         if should_cancel() {
             return Err(PlicoError::Cancelled);
@@ -435,6 +455,9 @@ fn create_one(
             &mut candidates,
             &mut report.skipped,
             options.exclude_mac,
+            options.symlinks,
+            &mut visited,
+            0,
         )?;
     }
 
@@ -447,23 +470,31 @@ fn create_one(
         }
     }
 
-    // 7z 的加密写入自己写不出来，交给 7-Zip 二进制
-    if options.format == OutputFormat::SevenZ
-        && options.password.as_deref().map(|p| !p.is_empty()).unwrap_or(false)
-    {
+    // 加密写入内置 writer 做不到；固实与「保留符号链接」也只有 7-Zip 能给，统一交给 7zz
+    let use_7zz = options.format == OutputFormat::SevenZ
+        && (options.password.as_deref().map(|p| !p.is_empty()).unwrap_or(false)
+            || options.solid
+            || options.symlinks == SymlinkPolicy::Store);
+    if use_7zz {
         // 分卷产物是 archive.7z.001、.002…，与 Plico 现有的单文件分卷命名不同，先不做
         if options.split.filter(|size| *size > 0).is_some() {
             return Err(PlicoError::Other(
-                "加密 7z 暂不支持分卷，请去掉分卷或改用 zip".to_string(),
+                "这种 7z 写入方式暂不支持分卷，请去掉分卷或改用 zip".to_string(),
             ));
         }
-        return crate::sevenzip_cli::write_encrypted(
+        return crate::sevenzip_cli::write_with_7zz(
             archive,
             sources,
             options,
             on_progress,
             should_cancel,
         );
+    }
+
+    if options.symlinks == SymlinkPolicy::Store && options.format != OutputFormat::SevenZ {
+        return Err(PlicoError::Other(
+            "只有 7z 能保留符号链接，其他格式请选「跳过」或「跟随目标」".to_string(),
+        ));
     }
 
     if options.password.as_deref().map(|p| !p.is_empty()).unwrap_or(false)
@@ -926,22 +957,56 @@ fn is_mac_junk(name: &str) -> bool {
     ) || name.starts_with("._")
 }
 
+/// 跟随链接时的最大深度，挡住互相指向的链接链。
+const MAX_FOLLOW_DEPTH: usize = 64;
+
 fn collect(
     path: &Path,
     name: &str,
     out: &mut Vec<Candidate>,
     skipped: &mut usize,
     exclude_mac: bool,
+    symlinks: SymlinkPolicy,
+    visited: &mut std::collections::HashSet<PathBuf>,
+    depth: usize,
 ) -> Result<()> {
     let meta = fs::symlink_metadata(path)?;
     let file_type = meta.file_type();
 
-    // 符号链接不跟：既可能成环，也可能把归档外的文件打包出去
-    if file_type.is_symlink() {
-        *skipped += 1;
-        return Ok(());
-    }
+    // 符号链接：默认不碰——既可能成环，也可能把归档外的文件打包出去
+    let meta = if file_type.is_symlink() {
+        match symlinks {
+            SymlinkPolicy::Skip | SymlinkPolicy::Store => {
+                *skipped += 1;
+                return Ok(());
+            }
+            SymlinkPolicy::Follow => match fs::metadata(path) {
+                Ok(target) => target,
+                // 断链：跟不过去，算跳过
+                Err(_) => {
+                    *skipped += 1;
+                    return Ok(());
+                }
+            },
+        }
+    } else {
+        meta
+    };
+    let file_type = meta.file_type();
+
     if file_type.is_dir() {
+        if depth >= MAX_FOLLOW_DEPTH {
+            *skipped += 1;
+            return Ok(());
+        }
+        // 用规范路径挡环：只挡祖辈，出来就摘掉，否则真目录会被同一个链接先"占位"而漏掉
+        let canonical = fs::canonicalize(path).ok();
+        if let Some(key) = &canonical {
+            if !visited.insert(key.clone()) {
+                *skipped += 1;
+                return Ok(());
+            }
+        }
         let mut children: Vec<_> = fs::read_dir(path)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         children.sort_by_key(|entry| entry.file_name());
@@ -957,7 +1022,13 @@ fn collect(
                 out,
                 skipped,
                 exclude_mac,
+                symlinks,
+                visited,
+                depth + 1,
             )?;
+        }
+        if let Some(key) = canonical {
+            visited.remove(&key);
         }
         return Ok(());
     }

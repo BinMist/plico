@@ -31,8 +31,12 @@ pub struct Prefs {
     pub show_path_hint: bool,
     /// 解压时是否先建一个与归档同名的文件夹（Keka 默认这么做）
     pub extract_into_folder: bool,
-    /// 压缩强度 0–9：0 存储、5 正常、9 极致
+    /// 压缩档位 0–4：存储 / 快 / 正常 / 慢 / 极限（真正传给引擎的是 0/1/3/5/7/9）
     pub level: u32,
+    /// 7z 固实压缩（`-ms=on`）。默认关：关着走内置 writer，开着走 7-Zip 组件
+    pub solid: bool,
+    /// 符号链接：`skip` 不写入 / `store` 保留链接（仅 7z）/ `follow` 跟随目标
+    pub symlinks: String,
     /// 分卷大小（MB），0 表示不分卷
     pub split_mb: u32,
     /// 压缩时默认使用的密码，空串表示不加密
@@ -52,7 +56,9 @@ impl Default for Prefs {
             temp_keep_days: 1,
             show_path_hint: true,
             extract_into_folder: true,
-            level: 5,
+            level: 2,
+            solid: false,
+            symlinks: "skip".to_string(),
             split_mb: 0,
             password: String::new(),
         }
@@ -76,7 +82,19 @@ impl Prefs {
         }
         // 上限 365 天，防止手写成天文数字把清理逻辑绕过去
         self.temp_keep_days = self.temp_keep_days.min(365);
-        self.level = self.level.min(9);
+        // 0–4 是「存储/快/正常/慢/极限」五档；旧版本存的是 0–9，按最近档位折回
+        if self.level > 4 {
+            self.level = match self.level {
+                9 => 4,
+                7 | 8 => 3,
+                3..=6 => 2,
+                2 => 1,
+                _ => 0,
+            };
+        }
+        if !matches!(self.symlinks.as_str(), "skip" | "store" | "follow") {
+            self.symlinks = "skip".to_string();
+        }
         // 分卷上限 10 GB，再大就不是"分卷"了
         self.split_mb = self.split_mb.min(10 * 1024);
         self
@@ -186,7 +204,7 @@ mod tests {
         assert_eq!(prefs.locale, "system");
         assert_eq!(prefs.conflict, "rename");
         assert_eq!(prefs.temp_keep_days, 1);
-        assert_eq!(prefs.level, 5);
+        assert_eq!(prefs.level, 2);
         assert_eq!(prefs.split_mb, 0);
     }
 
@@ -206,8 +224,23 @@ mod tests {
         assert_eq!(prefs.conflict, "rename");
         assert_eq!(prefs.default_format, "zip");
         assert_eq!(prefs.temp_keep_days, 365);
-        assert_eq!(prefs.level, 9);
+        // 越界的档位收回第一档（旧版 0–9 语义已换成 0–4 五档）
+        assert_eq!(prefs.level, 0);
         assert_eq!(prefs.split_mb, 10 * 1024);
+    }
+
+    #[test]
+    fn legacy_level_maps_to_nearest_preset() {
+        // ≤4 直接当新档位；>4 是旧版 0–9 语义，折到最近一档
+        let cases = [(0, 0), (2, 2), (4, 4), (5, 2), (6, 2), (7, 3), (8, 3), (9, 4)];
+        for (raw, expected) in cases {
+            let prefs = Prefs {
+                level: raw,
+                ..Prefs::default()
+            }
+            .sanitize();
+            assert_eq!(prefs.level, expected, "旧档位 {raw} 应折成 {expected}");
+        }
     }
 
     /// 老版本写下的 prefs.json 少了新字段也必须能读，缺的走默认值。

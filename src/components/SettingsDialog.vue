@@ -9,7 +9,7 @@ import { onMounted, onUnmounted } from "vue";
 import { FORMATS } from "../formats";
 import { t } from "../i18n";
 import { usePrefsStore } from "../stores/prefs";
-import type { ConflictPolicy } from "../stores/prefs";
+import type { ConflictPolicy, SymlinkPolicy } from "../stores/prefs";
 
 const props = defineProps<{ embedded?: boolean }>();
 const emit = defineEmits<{ (e: "close"): void }>();
@@ -48,20 +48,36 @@ function setSplit(value: string) {
   void prefs.patch({ splitMb: Number.isFinite(mb) ? Math.max(0, Math.min(10240, Math.round(mb))) : 0 });
 }
 
+function setSymlinks(value: string) {
+  void prefs.patch({ symlinks: value as SymlinkPolicy });
+}
+
 function setPassword(value: string) {
   void prefs.patch({ password: value });
 }
 
-/** Keka 的滑杆下面只有四个词，这里按档位给个名字 */
+/** 五档对应 Keka 的压缩方法：存储 / 快 / 正常 / 慢 / 极限 */
+const LEVEL_LABELS = [
+  "settings.level.store",
+  "settings.level.fast",
+  "settings.level.normal",
+  "settings.level.slow",
+  "settings.level.max",
+] as const;
+
 function levelLabel(level: number): string {
-  if (level <= 0) return t("settings.level.store");
-  if (level <= 3) return t("settings.level.fast");
-  if (level <= 6) return t("settings.level.normal");
-  return t("settings.level.slow");
+  return t(LEVEL_LABELS[Math.max(0, Math.min(4, level))]);
 }
 
 function toggle(
-  key: "autoCheckUpdate" | "showPathHint" | "revealAfterExtract" | "extractIntoFolder" | "excludeMac" | "verify",
+  key:
+    | "autoCheckUpdate"
+    | "showPathHint"
+    | "revealAfterExtract"
+    | "extractIntoFolder"
+    | "excludeMac"
+    | "verify"
+    | "solid",
   value: boolean,
 ) {
   void prefs.patch({ [key]: value } as never);
@@ -170,7 +186,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
             class="slider"
             type="range"
             min="0"
-            max="9"
+            max="4"
             step="1"
             :value="prefs.level"
             @input="setLevel(($event.target as HTMLInputElement).value)"
@@ -180,6 +196,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
             <span>{{ t("settings.level.fast") }}</span>
             <span>{{ t("settings.level.normal") }}</span>
             <span>{{ t("settings.level.slow") }}</span>
+            <span>{{ t("settings.level.max") }}</span>
           </div>
         </div>
 
@@ -197,6 +214,30 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
             />
             <span class="unit">MB</span>
           </span>
+        </div>
+
+        <label class="pref-row">
+          <span class="pref-label">{{ t("settings.solid") }}</span>
+          <input
+            class="check"
+            type="checkbox"
+            :checked="prefs.solid"
+            @change="toggle('solid', ($event.target as HTMLInputElement).checked)"
+          />
+        </label>
+        <p class="col-tip pref-hint">{{ t("settings.solid.tip") }}</p>
+
+        <div class="pref-row">
+          <span class="pref-label">{{ t("settings.symlinks") }}</span>
+          <select
+            class="popup"
+            :value="prefs.symlinks"
+            @change="setSymlinks(($event.target as HTMLSelectElement).value)"
+          >
+            <option value="skip">{{ t("settings.symlinks.skip") }}</option>
+            <option value="store">{{ t("settings.symlinks.store") }}</option>
+            <option value="follow">{{ t("settings.symlinks.follow") }}</option>
+          </select>
         </div>
 
         <div class="pref-col">
@@ -438,6 +479,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 
 .col-tip {
   margin: 5px 0 0;
+  &.pref-hint { margin: 0 0 8px; }
   font-size: 10px;
   color: rgba(255, 255, 255, 0.34);
 }

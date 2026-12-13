@@ -10,6 +10,10 @@ import { setLocale } from "../i18n";
 import type { LocalePref } from "../i18n";
 
 export type ConflictPolicy = "rename" | "skip" | "overwrite";
+export type SymlinkPolicy = "skip" | "store" | "follow";
+
+/** 五档压缩方法真正传给引擎的值（对齐 Keka：跳档，不是连续 0–9） */
+export const LEVEL_PRESETS = [0, 1, 3, 5, 7, 9] as const;
 
 export interface Prefs {
   locale: LocalePref;
@@ -23,8 +27,12 @@ export interface Prefs {
   showPathHint: boolean;
   /** 解压时先建同名文件夹，而不是直接铺在当前目录 */
   extractIntoFolder: boolean;
-  /** 压缩强度 0–9 */
+  /** 压缩档位 0–4：存储 / 快 / 正常 / 慢 / 极限 */
   level: number;
+  /** 7z 固实压缩（-ms=on） */
+  solid: boolean;
+  /** 符号链接：skip 跳过 / store 保留链接（仅 7z）/ follow 跟随目标 */
+  symlinks: SymlinkPolicy;
   /** 分卷 MB，0 不分卷 */
   splitMb: number;
   /** 压缩密码，空串不加密 */
@@ -43,7 +51,9 @@ export const DEFAULT_PREFS: Prefs = {
   tempKeepDays: 1,
   showPathHint: true,
   extractIntoFolder: true,
-  level: 5,
+  level: 2,
+  solid: false,
+  symlinks: "skip",
   splitMb: 0,
   password: "",
 };
@@ -98,6 +108,8 @@ export const usePrefsStore = defineStore("prefs", {
         tempKeepDays: this.tempKeepDays,
         showPathHint: this.showPathHint,
         level: this.level,
+        solid: this.solid,
+        symlinks: this.symlinks,
         splitMb: this.splitMb,
         password: this.password,
       };

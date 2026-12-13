@@ -40,6 +40,14 @@ pub fn handle(app: &AppHandle, url: &url::Url) {
                 }
                 Err(err) => Err(err),
             },
+            // 脚本里 `open "plico://settings"` 直接开设置窗口
+            "settings" => crate::open_settings(app.clone()).map(|_| {
+                if zh {
+                    "已打开设置".to_string()
+                } else {
+                    "Settings opened".to_string()
+                }
+            }),
             _ => Err(if zh {
                 format!("不认识的动作：{action}")
             } else {
@@ -110,6 +118,8 @@ fn compress(params: &HashMap<String, String>, zh: bool) -> Result<String, String
         format: OutputFormat::Zip,
         level: 6,
         preserve_mode: true,
+        solid: false,
+        symlinks: plico_formats::SymlinkPolicy::Skip,
         password: None,
         split: None,
         exclude_mac: true,

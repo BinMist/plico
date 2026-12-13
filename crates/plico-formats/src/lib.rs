@@ -8,7 +8,7 @@ mod stream_reader;
 mod tar_reader;
 mod zip_reader;
 
-pub use create::{create, resolve_output_path, CreateOptions, CreateReport, OutputFormat};
+pub use create::{create, resolve_output_path, CreateOptions, CreateReport, OutputFormat, SymlinkPolicy};
 pub use rar_reader::RarReader;
 pub use sevenzip_cli::find_7zz;
 pub use sevenz_reader::SevenZReader;

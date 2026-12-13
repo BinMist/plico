@@ -133,6 +133,10 @@ export interface CreateOptions {
   each?: boolean;
   /** 写完回读校验产物 */
   verify?: boolean;
+  /** 7z 固实压缩（-ms=on） */
+  solid?: boolean;
+  /** 符号链接：skip 跳过（默认）/ store 保留链接（仅 7z）/ follow 跟随目标 */
+  symlinks?: "skip" | "store" | "follow";
 }
 
 export function createArchive(
@@ -147,6 +151,8 @@ export function createArchive(
     dest,
     format,
     level,
+    solid: options.solid,
+    symlinks: options.symlinks,
     password: options.password,
     split: options.split,
     excludeMac: options.excludeMac,

@@ -1,7 +1,10 @@
-//! 加密 7z 的写入走外部 7-Zip 二进制。
+//! 需要 7-Zip 才能办到的 7z 写入走外部二进制。
 //!
-//! `sevenz-rust` 0.6.1 的 writer 只提供了 `set_content_methods` / `set_encrypt_header`，
-//! 没有设置密码的入口，所以自己写不出加密包；干脆借 7-Zip 官方的 `7zz`。
+//! 三条路径都会落到这里：
+//! - **加密**：`sevenz-rust` 0.6.1 的 writer 没有设密码的入口，自己写不出加密包；
+//! - **固实压缩**（`-ms=on`）：内置 writer 是逐条压缩的非固实包；
+//! - **保留符号链接**（`-snl`）：内置 writer 只写普通文件。
+//!
 //! 读取不受影响：`sevenz-rust` 开了 `aes256` feature 就能解密（只能解 `-mhe=off` 的包，
 //! 也就是加密内容但不加密文件名——这正是这里的写入口径）。
 //!
@@ -18,7 +21,7 @@ use std::process::{Command, Stdio};
 
 use plico_core::{PlicoError, Progress, Result};
 
-use crate::create::{resolve_output_path, CreateOptions, CreateReport};
+use crate::create::{resolve_output_path, CreateOptions, CreateReport, SymlinkPolicy};
 
 pub fn find_7zz() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("PLICO_7ZZ") {
@@ -63,11 +66,11 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-/// 用 7zz 写一个加密 7z。
+/// 用 7zz 写一个 7z（加密 / 固实 / 保留符号链接都走这里）。
 ///
 /// 归档内路径与原 `create` 保持一致：单个源时以「源名」为根，放进归档；
 /// 多个源时取公共父目录当工作目录，归档内保留相对路径。
-pub fn write_encrypted(
+pub fn write_with_7zz(
     archive: &Path,
     sources: &[PathBuf],
     options: &CreateOptions,
@@ -76,14 +79,10 @@ pub fn write_encrypted(
 ) -> Result<CreateReport> {
     let cli = find_7zz().ok_or_else(|| {
         PlicoError::Other(
-            "7z 加密写入需要 7-Zip 的 7zz，没找到；装好 7-Zip 或把路径设到 PLICO_7ZZ".to_string(),
+            "这项 7z 写入需要 7-Zip 的 7zz，没找到；装好 7-Zip 或把路径设到 PLICO_7ZZ".to_string(),
         )
     })?;
-    let password = options
-        .password
-        .as_deref()
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| PlicoError::Other("没给密码".to_string()))?;
+    let password = options.password.as_deref().filter(|value| !value.is_empty());
 
     let (cwd, names) = work_dir_and_names(sources)?;
     let (files, bytes) = measure(sources, options.exclude_mac)?;
@@ -100,13 +99,18 @@ pub fn write_encrypted(
         .arg("a")
         .arg("-t7z")
         .arg(format!("-mx={}", options.level.min(9)))
+        // 固实开关：内置 writer 只会写非固实包，所以关着也要显式标出来
+        .arg(if options.solid { "-ms=on" } else { "-ms=off" });
+    if options.symlinks == SymlinkPolicy::Store {
+        command.arg("-snl");
+    }
+    if password.is_some() {
         // 只加密内容，不加密文件名：sevenz-rust 解不了加密头（会报 UnsupportedCompressionMethod）
-        .arg("-mhe=off")
+        command.arg("-mhe=off");
         // `-p` 不带值，让 7zz 从 stdin 读，避免密码出现在 ps 里
-        .arg("-p")
-        .arg("-y")
-        .arg("-bsp1")
-        .arg(&archive);
+        command.arg("-p");
+    }
+    command.arg("-y").arg("-bsp1").arg(&archive);
     for name in &names {
         command.arg(name);
     }
@@ -117,8 +121,8 @@ pub fn write_encrypted(
         .stderr(Stdio::piped());
 
     let mut child = command.spawn().map_err(PlicoError::Io)?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = writeln!(stdin, "{password}");
+    if let (Some(mut stdin), Some(value)) = (child.stdin.take(), password) {
+        let _ = writeln!(stdin, "{value}");
     }
 
     let mut stdout = child.stdout.take().ok_or_else(|| {
@@ -169,9 +173,12 @@ pub fn write_encrypted(
     }
 
     if options.verify {
-        let check = Command::new(&cli)
-            .arg("t")
-            .arg("-p")
+        let mut check = Command::new(&cli);
+        check.arg("t");
+        if password.is_some() {
+            check.arg("-p");
+        }
+        let check = check
             .arg(&archive)
             .current_dir(&cwd)
             .stdin(Stdio::piped())
@@ -179,8 +186,8 @@ pub fn write_encrypted(
             .stderr(Stdio::null())
             .spawn();
         if let Ok(mut proc) = check {
-            if let Some(mut stdin) = proc.stdin.take() {
-                let _ = writeln!(stdin, "{password}");
+            if let (Some(mut stdin), Some(value)) = (proc.stdin.take(), password) {
+                let _ = writeln!(stdin, "{value}");
             }
             let ok = proc.wait().map(|s| s.success()).unwrap_or(false);
             if !ok {

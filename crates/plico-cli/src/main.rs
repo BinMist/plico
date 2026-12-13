@@ -89,6 +89,12 @@ enum Command {
         /// 写完后回读校验产物，不通过则报错并删掉
         #[arg(long)]
         verify: bool,
+        /// 7z 固实压缩（-ms=on），产物更小、压缩更慢
+        #[arg(long)]
+        solid: bool,
+        /// 符号链接：skip 跳过（默认）/ store 保留链接（仅 7z）/ follow 跟随目标
+        #[arg(long, value_name = "POLICY", default_value = "skip")]
+        symlinks: String,
     },
     /// 单文件压缩，直接产出 .gz / .bz2 / .xz / .zst
     #[command(alias = "c")]
@@ -332,8 +338,21 @@ fn run(cli: Cli) -> plico_core::Result<ExitCode> {
             delete_source,
             each,
             verify,
+            solid,
+            symlinks,
         } => {
-            use plico_formats::{CreateOptions, OutputFormat};
+            use plico_formats::{CreateOptions, OutputFormat, SymlinkPolicy};
+
+            let symlinks = match symlinks.as_str() {
+                "skip" => SymlinkPolicy::Skip,
+                "store" => SymlinkPolicy::Store,
+                "follow" => SymlinkPolicy::Follow,
+                other => {
+                    return Err(plico_core::PlicoError::Other(format!(
+                        "--symlinks 只认 skip / store / follow，收到 {other}"
+                    )))
+                }
+            };
 
             let output_format = match format.as_deref() {
                 Some("zip") => OutputFormat::Zip,
@@ -363,6 +382,8 @@ fn run(cli: Cli) -> plico_core::Result<ExitCode> {
                 delete_source,
                 each,
                 verify,
+                solid,
+                symlinks,
             };
             options.level = level.min(9);
 

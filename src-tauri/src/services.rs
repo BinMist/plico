@@ -311,6 +311,8 @@ fn create_one(path: &Path) -> Result<PathBuf, String> {
         format: plico_formats::OutputFormat::Zip,
         level: 6,
         preserve_mode: true,
+        solid: false,
+        symlinks: plico_formats::SymlinkPolicy::Skip,
         password: None,
         split: None,
         exclude_mac: true,

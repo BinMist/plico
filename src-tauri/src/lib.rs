@@ -46,7 +46,10 @@ fn prefs_get(app: tauri::AppHandle) -> prefs::Prefs {
 /// 写偏好设置。返回回收过越界值的结果，前端以返回值为准刷新界面。
 #[tauri::command]
 fn prefs_set(app: tauri::AppHandle, prefs: prefs::Prefs) -> Result<prefs::Prefs, String> {
-    prefs::save(&app, &prefs)
+    let saved = prefs::save(&app, &prefs)?;
+    // 设置窗改完，主窗/浏览窗也要立刻跟上（各自是独立的 WebView 上下文）
+    let _ = app.emit("prefs://changed", &saved);
+    Ok(saved)
 }
 
 /// 已打开的归档缓存。
@@ -631,6 +634,10 @@ fn create_archive(
     dest: String,
     format: String,
     level: u32,
+    // 7z 固实压缩（-ms=on）
+    solid: Option<bool>,
+    // 符号链接：skip / store（仅 7z）/ follow
+    symlinks: Option<String>,
     password: Option<String>,
     // 分卷大小（字节），None 或 0 表示不分割
     split: Option<u64>,
@@ -692,9 +699,16 @@ fn create_archive(
             );
         };
 
+        let symlinks = match symlinks.as_deref() {
+            Some("store") => plico_formats::SymlinkPolicy::Store,
+            Some("follow") => plico_formats::SymlinkPolicy::Follow,
+            _ => plico_formats::SymlinkPolicy::Skip,
+        };
         let options = plico_formats::CreateOptions {
             format: output_format,
             level: level.min(9),
+            solid: solid.unwrap_or(false),
+            symlinks,
             preserve_mode: true,
             password,
             split: split.filter(|size| *size > 0),

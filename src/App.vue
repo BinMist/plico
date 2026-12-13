@@ -54,6 +54,7 @@ let unlistenDrag: (() => void) | null = null;
 let unlistenOpen: (() => void) | null = null;
 let unlistenService: (() => void) | null = null;
 let unlistenFinder: (() => void) | null = null;
+let unlistenPrefs: (() => void) | null = null;
 let unlistenMenu: Array<() => void> = [];
 
 function onKeydown(event: KeyboardEvent) {
@@ -109,6 +110,11 @@ onMounted(async () => {
       flash(event.payload[0]);
     });
 
+    // 另一个窗口（设置 / 主窗）改了偏好，这里跟着刷新，别让界面和实际行为对不上
+    unlistenPrefs = await listen<Record<string, unknown>>("prefs://changed", (event) => {
+      prefs.apply(event.payload as never);
+    });
+
     // 顶部菜单的几项要走前端（Rust 侧只管设置、关于、帮助这些能直连的）
     unlistenMenu = await Promise.all([
       listen("menu://open-archive", async () => {
@@ -148,6 +154,7 @@ onUnmounted(() => {
   unlistenOpen?.();
   unlistenService?.();
   unlistenFinder?.();
+  unlistenPrefs?.();
   unlistenMenu.forEach((off) => off());
   unlistenMenu = [];
 });

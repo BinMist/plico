@@ -17,7 +17,7 @@ import {
 import type { CreateFormat } from "../api";
 import { basename } from "../types";
 import { t } from "../i18n";
-import { usePrefsStore } from "./prefs";
+import { LEVEL_PRESETS, usePrefsStore } from "./prefs";
 
 export type TaskKind = "create" | "extract";
 export type TaskStatus = "running" | "done" | "failed" | "cancelled";
@@ -235,12 +235,20 @@ export const useTasksStore = defineStore("tasks", {
       }
 
       try {
-        const id = await createArchive(sources, dest, format, prefs.level, {
-          password: prefs.password || undefined,
-          split: prefs.splitMb > 0 ? prefs.splitMb * 1024 * 1024 : undefined,
-          excludeMac: prefs.excludeMac,
-          verify: prefs.verify,
-        });
+        const id = await createArchive(
+          sources,
+          dest,
+          format,
+          LEVEL_PRESETS[prefs.level] ?? 5,
+          {
+            password: prefs.password || undefined,
+            split: prefs.splitMb > 0 ? prefs.splitMb * 1024 * 1024 : undefined,
+            excludeMac: prefs.excludeMac,
+            verify: prefs.verify,
+            solid: prefs.solid,
+            symlinks: prefs.symlinks,
+          },
+        );
         this.tasks.unshift({
           id,
           kind: "create",
