@@ -1363,3 +1363,27 @@ AppleDouble 里两个反直觉的点，写错就白忙：
 
 - 更新包仍然只覆盖 `darwin-aarch64`，Intel 机器没有条目，也就不会被提示更新（真装了也跑不起来）。
 - 首次打开仍需右键（无 Developer ID / 无公证），下载页还没有写这句提示。
+
+## P31 · 红绿灯对齐头部行 + 浅色纯白
+
+用户发截图指出：左上角三颗按钮贴在窗口顶端，跟右上角的格式按钮不在一条线上；同时浅色模式背景是 `#ececed` 灰，希望改成纯白。
+
+### 改了什么
+
+| 位置 | 改动 |
+| --- | --- |
+| `src/styles.css` | `--bg-window`：`#ececed` → `#ffffff` |
+| `src-tauri/src/chrome.rs` | 新增：把三个标准按钮（tag 0/1/2）的垂直中心摆到窗口顶部往下 `HEADER_HEIGHT / 2 = 23pt`，即 `.keka-head`（46px）那条中线上；窗口 `Resized` 时重算 |
+| `src-tauri/src/lib.rs` | `mod chrome`；setup 里对 `main` / `browse` 各摆一次并在 400ms 后再补一次；`new_window` 建窗后同样处理；`app.run` 收到 `WindowEvent::Resized` 时对 `main` 与 `win-*` 重算 |
+| `src-tauri/tauri.conf.json` | `trafficLightPosition` `{13,14}` → `{13,23}`（只影响 tao 给的初始容器高度与横向缩进） |
+
+### 踩到的两个坑
+
+- **`trafficLightPosition` 的 y 不控制按钮纵向位置**。翻 `tao 0.37.3` 的 `inset_traffic_lights`：它只改标题栏容器的高度和按钮的 x，按钮始终贴着容器顶端，所以光调这个值永远对不齐。
+- **自己 `setFrame` 也不能直接按 `superview.bounds` 算**。macOS 26 上按钮父视图是 360×37 的标题栏容器，但它并不贴在窗口顶部（实测差 7pt），按 `bounds.height - 23 - h/2` 算出来中心落在 30pt 处，比目标低 7pt。改成摆一次 → 用 `convertRect:toView:nil` 换算到窗口坐标 → 量实际中心 → 补差值，循环两次收敛。
+
+### 验证
+
+- 应用内自测（`chrome.rs` 内临时打印后已删）：三颗按钮 `center_from_top = 23`，与格式按钮（`height: 24px`，在 46px 头里居中）同高。
+- 截图（`screencapture -l <window id>`）：三颗圆点中心 22.5pt、7Z 按钮中心 23.25pt，肉眼一条线；背景 `#ffffff`。
+- 注意：本机在远程/录屏状态下，窗口左上角会被 macOS 26 的窗口共享指示胶囊（独立窗口 `WindowSharingSessionButton`，66×20）盖住，区域截图看不到圆点，只有按窗口号截图才看得到；AX 报出来的按钮位置（offset 8 / 16×16）与实际渲染不符，不能用作判据。

@@ -25,7 +25,7 @@ pub fn ensure(app: &tauri::AppHandle) {
     if std::fs::read_to_string(&marker).map(|s| s.trim() == version).unwrap_or(false) {
         return;
     }
-    let Some(bundle) = bundle_dir(app) else {
+    let Some(bundle) = bundle_dir() else {
         // 直接从 `target/debug/plico` 跑的时候没有 .app，也就没有 appex 要登记
         return;
     };
@@ -49,7 +49,7 @@ fn marker_path(app: &tauri::AppHandle) -> Option<PathBuf> {
 }
 
 /// 可执行文件在 `<X>.app/Contents/MacOS/plico` 时，`<X>.app` 就是要登记的包。
-fn bundle_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+fn bundle_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let macos = exe.parent()?; // Contents/MacOS
     if macos.file_name()?.to_string_lossy() != "MacOS" {

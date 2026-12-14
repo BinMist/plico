@@ -17,6 +17,8 @@ mod urlcmd;
 mod history;
 mod journal;
 mod keychain;
+#[cfg(target_os = "macos")]
+mod chrome;
 mod extensions;
 mod prefs;
 mod presets;
@@ -1507,11 +1509,16 @@ fn new_window(
     .title_bar_style(tauri::TitleBarStyle::Overlay)
     .hidden_title(true);
     #[cfg(target_os = "macos")]
-    let builder = builder.traffic_light_position(tauri::LogicalPosition::new(13.0, 14.0));
-    builder
+    let builder = builder.traffic_light_position(tauri::LogicalPosition::new(13.0, 23.0));
+    let window = builder
         .build()
-        .map(|_| ())
-        .map_err(|error| format!("打开新窗口失败：{error}"))
+        .map_err(|error| format!("打开新窗口失败：{error}"))?;
+    #[cfg(target_os = "macos")]
+    {
+        chrome::align(&window);
+        chrome::align_later(&window, 400);
+    }
+    Ok(())
 }
 
 /// 暂停 / 恢复一个任务。返回 false 表示后端已经没有这个 job（刚跑完）。
@@ -1824,6 +1831,17 @@ pub fn run() {
             // 换过版本就重新登记一次（只在版本变化时动，不抢用户的开关）
             #[cfg(target_os = "macos")]
             extensions::ensure(app.handle());
+            // 自绘标题栏：红绿灯跟头部那一行居中对齐
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::Manager;
+                for label in ["main", "browse"] {
+                    if let Some(window) = app.get_webview_window(label) {
+                        chrome::align(&window);
+                        chrome::align_later(&window, 400);
+                    }
+                }
+            }
             // 语言要先定下来：Rust 侧发提示时也要按它选词
             prefs::set_locale(prefs::resolve(&prefs::load(app.handle()).locale).to_string());
             // 清临时拖拽目录不阻塞窗口出现，丢到后台线程；保留天数由偏好决定
@@ -1897,6 +1915,20 @@ pub fn run() {
 
     // Finder 扩展走 `plico://` 唤起主程序做事，这里接住
     app.run(|handle, event| {
+        // 窗口高度变了，红绿灯的居中位置得跟着重算（自绘标题栏才需要）
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Resized(_),
+            ..
+        } = &event
+        {
+            if label == "main" || label.starts_with("win-") {
+                if let Some(window) = handle.get_webview_window(label) {
+                    chrome::align(&window);
+                }
+            }
+        }
         if let tauri::RunEvent::WindowEvent {
             label,
             event: tauri::WindowEvent::Destroyed,

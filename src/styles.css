@@ -18,7 +18,7 @@
 
   /* 面板与字色：组件里一律用 --ink-rgb 叠透明度画字和描边，浅色下换成黑墨 */
   --ink-rgb: 0 0 0;
-  --bg-window: #ececed;
+  --bg-window: #ffffff;
   --bg-elevated: #ffffff;
   --scrim: rgb(0 0 0 / 0.28);
   --shadow-pop: 0 18px 48px rgb(0 0 0 / 0.18);
