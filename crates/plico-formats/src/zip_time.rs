@@ -5,6 +5,17 @@
 
 use zip::DateTime;
 
+
+/// Unix 秒 → zip 记录里要写的 (DOS 时间, DOS 日期) 两个 u16。
+///
+/// 并行写入器自己拼 local header，用不上 `zip::DateTime` 类型，只要两个整数。
+pub fn unix_to_dos_pair(secs: i64) -> Option<(u16, u16)> {
+    let dt = unix_to_msdos(secs)?;
+    let time = ((dt.hour() as u16) << 11) | ((dt.minute() as u16) << 5) | ((dt.second() as u16) / 2);
+    let date = (((dt.year() - 1980) as u16) << 9) | ((dt.month() as u16) << 5) | dt.day() as u16;
+    Some((time, date))
+}
+
 /// DOS 时间戳存的是"本地墙钟"，不是 UTC。
 ///
 /// 先按 UTC 算出秒数，再减掉那一刻的系统时区偏移——不做这一步，国内用户

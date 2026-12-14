@@ -3438,6 +3438,7 @@ version = "0.3.0"
 dependencies = [
  "brotli 7.0.0",
  "bzip2",
+ "crc32fast",
  "encoding_rs",
  "flate2",
  "libc",

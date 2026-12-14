@@ -854,6 +854,47 @@ fn write_zip(
     on_progress: &mut dyn FnMut(Progress),
     should_cancel: &dyn Fn() -> bool,
 ) -> Result<CreateReport> {
+    // 加密走串行的库实现：AES 的状态机没法分段灌进预压缩好的数据。
+    // 不加密时走并行版——先多线程压到 spool，再按顺序写头与中央目录。
+    let encrypted = options
+        .password
+        .as_deref()
+        .is_some_and(|p| !p.is_empty());
+    // PLICO_ZIP_SERIAL=1 走老的单线程实现，留着做 A/B 对照
+    let serial = std::env::var_os("PLICO_ZIP_SERIAL").is_some();
+    if !encrypted && !serial {
+        let entries: Vec<crate::zip_parallel::EntrySpec> = candidates
+            .iter()
+            .map(|item| crate::zip_parallel::EntrySpec {
+                name: if item.is_dir {
+                    format!("{}/", item.name)
+                } else {
+                    item.name.clone()
+                },
+                source: item.source.clone(),
+                mode: if options.preserve_mode {
+                    item.mode
+                } else if item.is_dir {
+                    0o755
+                } else {
+                    0o644
+                },
+                mtime: item.mtime.map(|secs| secs as i64),
+                is_dir: item.is_dir,
+            })
+            .collect();
+        return crate::zip_parallel::write_parallel(
+            archive,
+            &entries,
+            options.level,
+            files_total,
+            bytes_total,
+            report,
+            on_progress,
+            should_cancel,
+        );
+    }
+
     let file = File::create(archive)?;
     let mut zip = zip::ZipWriter::new(file);
     let method = if options.level == 0 {

@@ -11,6 +11,7 @@ plico-core = { path = "../plico-core" }
 zip.workspace = true
 tar.workspace = true
 flate2.workspace = true
+crc32fast.workspace = true
 serde.workspace = true
 sevenz-rust = { version = "0.6.1", features = ["compress", "aes256"] }
 bzip2 = "0.6.1"

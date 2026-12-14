@@ -1002,3 +1002,49 @@ Finder: Plugin <app.plico.desktop.FinderSync> ... must have pid! Extension reque
 - 引导卡自适应宽度：`width: 100% / max-width: 268px`、`box-sizing: border-box`、列表项 `overflow-wrap: anywhere`；两个按钮加 `margin-top: 14px` 与卡片拉开。
 
 真机复验（`/Applications` 装新版）：引导卡三行文案完整、`知道了`、`选择文件…`、`解压…`、底栏 `v0.3.0` 与两个图标全部可见；设置窗（独立 760×540）内容区可滚、`完成` 常驻底部，无裁切。
+
+## zip 打包并行化（2026-12-14）
+
+结论先行：**zip 写入从单线程改成「并行压缩 + 按序写中央目录」，真实文本语料 331 MB 上墙钟 3.96 s → 1.30 s（3.0×），CPU 2.87 s → 3.22 s**。产物与串行版逐字节等价（`7zz t`、系统 `unzip -t`、`plico test` 全通过，解压后 `diff -r` 一致，mtime 保留）。
+
+### 为什么不能继续用 `zip::ZipWriter`
+
+`ZipWriter::start_file` 内部自己压：喂进去的必须是原始字节，没法灌「已经 deflate 好的数据」。而并行化的前提就是「压缩在 worker 里完成、写入在主线程按序拼」。所以并行路径自己拼 ZIP 记录：local header（含 zip64 extra）、central directory、EOCD（条目数或偏移超限时补 zip64 EOCD + locator）。
+
+### 两段式
+
+| 阶段 | 做什么 | 谁做 |
+| --- | --- | --- |
+| 1 压缩 | 读源 → deflate → 算 CRC32 → 落 spool（≤16 MiB 进内存，超过落 `/tmp` 临时文件） | `min(核数, 8)` 个 worker，抢一个原子索引 |
+| 2 写入 | 按原顺序写 local header + 搬运 spool → 中央目录 → EOCD | 主线程 |
+
+主线程在阶段 1 就是用 `recv_timeout(80ms)` 轮询：刷进度（和串行的 80 ms 节流观感一致）、检查取消旗标。取消时置原子旗标让 worker 提前退出，返回 `Cancelled`；通道因此断开也要判成取消而不是崩溃。
+
+不并行的两条路径留在 `create.rs` 原实现：**AES 加密**（AES 状态机无法分段灌入预压缩数据）、**`PLICO_ZIP_SERIAL=1`**（保留做 A/B 对照与出问题时的退路）。
+
+### 顺手修的两个坑
+
+- **压缩级别以前对 zip 完全无效**：串行路径只按 `level == 0` 切 Stored，其余一律库默认（6）。现在真正按级别压，「极限」才有意义。
+- **level 9 比 level 8 差 1.8%**：flate2 走 zlib-rs 后端时 lv9 明显劣化（80 MB 文本：lv7/8 = 50.59 MB，lv9 = 51.55 MB）。所以压缩级别夹到 1–8，「极限」按 8 跑——不能让用户选了最高档反而更大。
+
+### 测量
+
+语料 `/tmp/pbench`：3×80 MB 类日志文本 + 1200×32 KB 随机二进制，共 331.3 MB。
+
+| 实现 | 墙钟 | CPU | 产物 |
+| --- | --- | --- | --- |
+| 串行（旧） | 3.96 s | 2.87 s | 182.5 MiB |
+| 并行（新，level 5） | **1.30 s** | 3.22 s | 182.5 MiB |
+| 并行（lv9 → 8） | 1.95 s | 4.34 s | 191.2 MiB（比串行 lv6 的 191.4 MiB 略小） |
+
+CPU 时间上涨是预期的（压缩本身要花同样的钱，并行把它摊到多核），验收看墙钟与吞吐：**81 MiB/s → 255 MiB/s**。
+
+### 测试
+
+新增 `crates/plico-formats/tests/parallel_zip.rs` 四例：601 条目（含 20 MB 大条目走临时 spool）顺序与内容逐字节校验、`level=0` 存储往返、开跑即取消、进度回调到达 `files_done == files_total`。全量 `cargo test --workspace` 与 `vue-tsc --noEmit` 绿；测试跑完 `/tmp` 无残留 spool 文件。
+
+已知边界：
+
+- 大条目 spool 落在 `std::env::temp_dir()`：如果临时卷与目标卷不同、且临时卷空间不足，会先失败在 spool 而不是目标卷。20 MB 以上单文件多时内存省下来了，但临时盘要留够量。
+- 加密 zip 仍是单线程；RAR 写入、7z 写入未动。
+- zip64 分支只有构造逻辑与代码审读，没有真机 4 GiB 以上语料验证（磁盘也放不下）。
