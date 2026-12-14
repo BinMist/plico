@@ -159,6 +159,12 @@ fn cached_archive(
     path: &str,
     password: Option<&str>,
 ) -> Result<Arc<CachedArchive>, String> {
+    // 最近记录里可能躺着已经删掉/移走的包。先给一句人话，别让
+    // detect 探不到魔数后把它报成「暂不支持 unknown 格式」。
+    if !Path::new(path).exists() {
+        return Err(format!("文件不在了：{path}"));
+    }
+
     let unlocked = password.map(|value| !value.is_empty()).unwrap_or(false);
     if let Ok(mut guard) = cache.slots.lock() {
         let slot = guard.entry(label.to_string()).or_default();
@@ -471,6 +477,17 @@ fn archive_info(
     let info = archive.info.clone();
     history::record_opened(&app, &path, info.entry_count, info.total_size);
     Ok(info)
+}
+
+/// 属性面板的「技术细节」：压缩方法、固实、块数、分卷数、CRC。
+///
+/// 单独一条命令而不是塞进 `archive_info`：这些字段要起一次 `7zz` 才拿得到，
+/// 而打开一个包时不该为几行说明多等一次进程启动。
+#[tauri::command]
+fn archive_properties(path: String, password: Option<String>) -> serde_json::Value {
+    let technical =
+        plico_formats::technical::probe(std::path::Path::new(&path), password.as_deref());
+    serde_json::to_value(technical).unwrap_or(serde_json::Value::Null)
 }
 
 #[tauri::command]
@@ -1842,6 +1859,7 @@ pub fn run() {
             cancel_job,
             pause_job,
             answer_conflict,
+            archive_properties,
             history_list,
             history_clear,
             new_window,

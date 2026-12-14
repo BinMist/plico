@@ -43,6 +43,8 @@ export interface Prefs {
   concurrency: number;
   /** 压缩密码是否记在钥匙串里（明文不写进 prefs.json） */
   rememberPassword: boolean;
+  /** 首启引导卡看过了就不再出现 */
+  onboarded: boolean;
 }
 
 /** 与 Rust `Prefs::default()` 保持一致：后端读不到文件时用的就是这套 */
@@ -65,6 +67,7 @@ export const DEFAULT_PREFS: Prefs = {
   splitMb: 0,
   concurrency: 2,
   rememberPassword: false,
+  onboarded: false,
 };
 
 interface State extends Prefs {
@@ -124,6 +127,7 @@ export const usePrefsStore = defineStore("prefs", {
         splitMb: this.splitMb,
         concurrency: this.concurrency,
         rememberPassword: this.rememberPassword,
+        onboarded: this.onboarded,
       };
     },
   },

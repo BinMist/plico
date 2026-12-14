@@ -9,7 +9,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { extractArchive, listAllPaths, listArchive, openEntryExternally, pickDirectory, prepareDrag, readArchiveInfo, verifyArchive } from "./api";
+import { archiveProperties, extractArchive, listAllPaths, listArchive, openEntryExternally, pickDirectory, prepareDrag, readArchiveInfo, verifyArchive, type Technical } from "./api";
 import ConflictDialog from "./components/ConflictDialog.vue";
 import type { ArchiveInfo, Entry, SortField } from "./types";
 import { basename, humanSize, ratio } from "./types";
@@ -31,6 +31,24 @@ const needsPassword = ref(false);
 const password = ref("");
 const verifying = ref(false);
 const passwordInput = ref<HTMLInputElement | null>(null);
+
+/** 属性面板：点顶部那行摘要展开，技术细节要等展开时才去问 7zz */
+const propsOpen = ref(false);
+const technical = ref<Technical | null>(null);
+const propsLoading = ref(false);
+
+async function toggleProps() {
+  propsOpen.value = !propsOpen.value;
+  if (!propsOpen.value || technical.value || propsLoading.value) return;
+  propsLoading.value = true;
+  try {
+    technical.value = await archiveProperties(path.value, password.value || null);
+  } catch {
+    technical.value = null;
+  } finally {
+    propsLoading.value = false;
+  }
+}
 
 const query = ref("");
 const sort = ref<SortField>(null);
@@ -279,6 +297,8 @@ async function open(target: string) {
   filesCache.clear();
   status.value = "";
   path.value = target;
+  propsOpen.value = false;
+  technical.value = null;
   void win.setTitle(`Plico — ${basename(target)}`);
   await reload(true);
 }
@@ -596,6 +616,10 @@ function move(delta: number) {
 
 async function onKeydown(event: KeyboardEvent) {
   if (event.key === "Escape") {
+    if (propsOpen.value) {
+      propsOpen.value = false;
+      return;
+    }
     if (query.value) {
       query.value = "";
       return;
@@ -717,7 +741,19 @@ const header = computed(() => {
     <header class="head" data-tauri-drag-region>
       <div class="head-main">
         <div class="file" :title="path">{{ basename(path) || "Plico" }}</div>
-        <div class="meta">{{ header }}</div>
+        <button
+          type="button"
+          class="meta"
+          :class="{ on: propsOpen }"
+          :disabled="!info"
+          :title="t('browse.props.tip')"
+          @click="toggleProps"
+        >
+          <span>{{ header }}</span>
+          <svg width="7" height="4" viewBox="0 0 8 5" aria-hidden="true">
+            <path d="M1 1l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+          </svg>
+        </button>
       </div>
       <input
         v-model="query"
@@ -727,6 +763,59 @@ const header = computed(() => {
         :placeholder="t('browse.filter')"
       />
     </header>
+
+    <div v-if="propsOpen && info" class="props" @click.stop>
+      <div class="prop">
+        <span class="k">{{ t("browse.props.format") }}</span>
+        <span class="v">{{ info.format }}</span>
+      </div>
+      <div class="prop">
+        <span class="k">{{ t("browse.props.entries") }}</span>
+        <span class="v">{{ info.entryCount }}</span>
+      </div>
+      <div class="prop">
+        <span class="k">{{ t("browse.props.size") }}</span>
+        <span class="v">{{ humanSize(info.totalSize) }}</span>
+      </div>
+      <div class="prop">
+        <span class="k">{{ t("browse.props.packed") }}</span>
+        <span class="v">{{ info.totalCompressed ? humanSize(info.totalCompressed) : "—" }}</span>
+      </div>
+      <div class="prop">
+        <span class="k">{{ t("browse.props.ratio") }}</span>
+        <span class="v">{{ info.totalCompressed ? `${ratio(info).toFixed(2)}×` : "—" }}</span>
+      </div>
+      <div class="prop">
+        <span class="k">{{ t("browse.props.encrypted") }}</span>
+        <span class="v">{{ info.encrypted ? t("browse.props.yes") : t("browse.props.no") }}</span>
+      </div>
+      <div class="prop">
+        <span class="k">{{ t("browse.props.volumes") }}</span>
+        <span class="v">{{ technical ? t("browse.props.volumesN", { n: technical.volumes }) : "…" }}</span>
+      </div>
+      <div class="prop">
+        <span class="k">{{ t("browse.props.method") }}</span>
+        <span class="v">{{ technical?.method || technical?.entryMethod || "…" }}</span>
+      </div>
+      <div class="prop">
+        <span class="k">{{ t("browse.props.solid") }}</span>
+        <span class="v">
+          {{ technical?.solid === null || technical?.solid === undefined ? "—" : technical.solid ? t("browse.props.yes") : t("browse.props.no") }}
+        </span>
+      </div>
+      <div class="prop">
+        <span class="k">{{ t("browse.props.blocks") }}</span>
+        <span class="v">{{ technical?.blocks ?? "—" }}</span>
+      </div>
+      <div class="prop">
+        <span class="k">{{ t("browse.props.disk") }}</span>
+        <span class="v">{{ technical ? humanSize(technical.diskBytes) : "…" }}</span>
+      </div>
+      <div class="prop">
+        <span class="k">{{ t("browse.props.crc") }}</span>
+        <span class="v mono">{{ technical?.firstCrc || "—" }}</span>
+      </div>
+    </div>
 
     <div class="cols">
       <span class="pick-pad" />
@@ -893,8 +982,71 @@ const header = computed(() => {
 }
 
 .meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   margin-top: 1px;
+  padding: 1px 4px 1px 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
   color: rgb(var(--ink-rgb) / 0.45);
+  font-size: 11px;
+  cursor: default;
+}
+
+.meta:hover:not(:disabled) {
+  color: rgb(var(--ink-rgb) / 0.7);
+}
+
+.meta.on {
+  color: rgb(var(--ink-rgb) / 0.8);
+}
+
+.meta svg {
+  transition: transform 0.15s ease;
+}
+
+.meta.on svg {
+  transform: rotate(180deg);
+}
+
+.props {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 2px 18px;
+  flex: 0 0 auto;
+  margin: 0 14px 8px;
+  padding: 10px 12px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.08);
+  border-radius: 8px;
+  background: rgb(var(--ink-rgb) / 0.035);
+}
+
+.prop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  height: 20px;
+  font-size: 11.5px;
+}
+
+.prop .k {
+  color: rgb(var(--ink-rgb) / 0.45);
+  white-space: nowrap;
+}
+
+.prop .v {
+  min-width: 0;
+  color: rgb(var(--ink-rgb) / 0.88);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prop .v.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
 }
 

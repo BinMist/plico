@@ -15,6 +15,7 @@ import { usePresetsStore } from "../stores/presets";
 import type { Preset } from "../types";
 import { formatLabel, type Task } from "../stores/tasks";
 import { t } from "../i18n";
+import HistoryDrawer from "./HistoryDrawer.vue";
 import { basename } from "../types";
 
 const emit = defineEmits<{ settings: [] }>();
@@ -36,6 +37,14 @@ onMounted(async () => {
     version.value = "";
   }
 });
+
+/** 最近记录抽屉（footer 那颗时钟） */
+const historyOpen = ref(false);
+
+/** 首启引导卡：看过一次就不再出现 */
+async function dismissOnboard() {
+  await prefs.patch({ onboarded: true });
+}
 
 /** 格式下拉：Keka 那颗按钮点开就是这张表（下面还挂预设） */
 const formatOpen = ref(false);
@@ -435,6 +444,15 @@ function onTaskClick(task: Task) {
       </div>
       <p class="empty-title">{{ t("keka.empty.title") }}</p>
       <p class="empty-hint">{{ t("keka.empty.hint", { format: formatLabel(currentFormat) }) }}</p>
+      <div v-if="!prefs.onboarded" class="onboard">
+        <div class="onboard-title">{{ t("keka.onboard.title") }}</div>
+        <ul class="onboard-list">
+          <li>{{ t("keka.onboard.compress") }}</li>
+          <li>{{ t("keka.onboard.extract") }}</li>
+          <li>{{ t("keka.onboard.open") }}</li>
+        </ul>
+        <button type="button" class="onboard-ok" @click="dismissOnboard">{{ t("keka.onboard.ok") }}</button>
+      </div>
       <div class="empty-actions">
         <button type="button" class="pill" @click="pickCompress">{{ t("keka.empty.compress") }}</button>
         <button type="button" class="pill" @click="pickExtract">{{ t("keka.empty.extract") }}</button>
@@ -443,6 +461,12 @@ function onTaskClick(task: Task) {
 
     <footer class="keka-foot">
       <span class="ver">{{ version ? `v${version}` : "" }}</span>
+      <button type="button" class="gear" :title="t('keka.history.title')" @click="historyOpen = !historyOpen">
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.2" />
+          <path d="M8 4.6V8l2.4 1.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
       <button type="button" class="gear" :title="t('keka.settings')" @click="emit('settings')">
         <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M1.8 5.2h12.4M1.8 10.8h12.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
@@ -451,6 +475,8 @@ function onTaskClick(task: Task) {
         </svg>
       </button>
     </footer>
+
+    <HistoryDrawer :open="historyOpen" @close="historyOpen = false" />
   </section>
 </template>
 
@@ -484,6 +510,45 @@ function onTaskClick(task: Task) {
   height: 46px;
   padding: 0 12px;
   flex: 0 0 auto;
+}
+
+.onboard {
+  width: 260px;
+  margin: 14px auto 0;
+  padding: 10px 12px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.08);
+  border-radius: 9px;
+  background: rgb(var(--ink-rgb) / 0.035);
+  text-align: left;
+}
+
+.onboard-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgb(var(--ink-rgb) / 0.75);
+}
+
+.onboard-list {
+  margin: 6px 0 8px;
+  padding-left: 14px;
+  color: rgb(var(--ink-rgb) / 0.6);
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.onboard-ok {
+  height: 22px;
+  padding: 0 10px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.12);
+  border-radius: 6px;
+  background: var(--bg-window);
+  color: rgb(var(--ink-rgb) / 0.8);
+  font-size: 11px;
+  cursor: default;
+}
+
+.onboard-ok:hover {
+  background: rgb(var(--ink-rgb) / 0.08);
 }
 
 .format {

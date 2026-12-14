@@ -291,6 +291,22 @@ export function archiveNeighbor(
   });
 }
 
+/** 属性面板的「技术细节」，按需探测（要起一次 7zz）。 */
+export interface Technical {
+  method: string | null;
+  solid: boolean | null;
+  blocks: number | null;
+  headersSize: number | null;
+  volumes: number;
+  diskBytes: number;
+  firstCrc: string | null;
+  entryMethod: string | null;
+}
+
+export function archiveProperties(path: string, password: string | null = null): Promise<Technical> {
+  return invoke<Technical>("archive_properties", { path, password });
+}
+
 export function historyList(): Promise<History> {
   return invoke<History>("history_list");
 }

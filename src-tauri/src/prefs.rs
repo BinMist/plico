@@ -47,6 +47,9 @@ pub struct Prefs {
     pub concurrency: u32,
     /// 是否把压缩密码记在钥匙串里（明文不再写本文件）
     pub remember_password: bool,
+    /// 首启引导卡是否已经看过（看过就不再出现）
+    #[serde(default)]
+    pub onboarded: bool,
     /// 旧版本留下的明文字段：只在读盘时用来迁移到钥匙串，写盘时不再输出
     #[serde(rename = "password", skip_serializing)]
     pub legacy_password: String,
@@ -73,6 +76,7 @@ impl Default for Prefs {
             split_mb: 0,
             concurrency: 2,
             remember_password: false,
+            onboarded: false,
             legacy_password: String::new(),
         }
     }

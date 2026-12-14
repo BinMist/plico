@@ -9,6 +9,7 @@ mod sevenzip_cli;
 mod sevenz_reader;
 mod stage;
 mod stream_reader;
+pub mod technical;
 mod tar_reader;
 mod zip_reader;
 mod zip_time;
