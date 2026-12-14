@@ -528,6 +528,10 @@ fn write_archive(
     cancel: &AtomicBool,
     should_cancel: &dyn Fn() -> bool,
 ) -> Result<()> {
+    // 真造一个 >4 GiB 的语料太贵（本机磁盘也不够），测试时用这个开关把每条
+    // 记录都按 zip64 写一遍，覆盖「扩展字段 + 中央目录 64 位偏移 + zip64 EOCD」
+    // 这条链路。生产环境不设这个变量，行为与之前一致。
+    let force_zip64 = std::env::var_os("PLICO_FORCE_ZIP64").is_some();
     let file = File::create(archive)?;
     let mut out = BufWriter::with_capacity(1 << 20, file);
     let mut offset = 0u64;
@@ -544,7 +548,10 @@ fn write_archive(
             .and_then(unix_to_dos_pair)
             .unwrap_or((0, 0x0021)); // 1980-01-01，和 zip crate 的默认值一致
         let csize = item.compressed.len();
-        let big = item.size >= U32_MAX || csize >= U32_MAX || local_offset >= U32_MAX;
+        let big = force_zip64
+            || item.size >= U32_MAX
+            || csize >= U32_MAX
+            || local_offset >= U32_MAX;
 
         // --- local file header ---
         let mut extra: Vec<u8> = Vec::new();
@@ -653,7 +660,8 @@ fn write_archive(
 
     // --- EOCD（超过上限时补 zip64 版本）---
     let count = central.len() as u64;
-    let needs_zip64 = count >= 0xFFFF || cd_start >= U32_MAX || cd_size >= U32_MAX;
+    let needs_zip64 =
+        force_zip64 || count >= 0xFFFF || cd_start >= U32_MAX || cd_size >= U32_MAX;
     if needs_zip64 {
         let zip64_offset = offset;
         out.write_all(&SIG_ZIP64_EOCD.to_le_bytes())?;

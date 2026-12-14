@@ -239,3 +239,37 @@ fn encrypted_zip_leaves_the_metadata_tree_out() {
         b"plain content".to_vec()
     );
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+fn resource_fork_goes_into_the_id2_slot() {
+    // 资源叉在 AppleDouble 里有专属的 id=2 记录，混进 ATTR 表里 macOS 认不出来。
+    let dir = temp_dir("rsrc");
+    let src = dir.join("src");
+    fs::create_dir_all(&src).unwrap();
+    let file = src.join("doc.txt");
+    fs::write(&file, b"data").unwrap();
+
+    let fork: Vec<u8> = (0..2048u32).map(|i| (i % 251) as u8).collect();
+    let mut attrs = xattr::read(&file);
+    attrs.push(("com.apple.ResourceFork".to_string(), fork.clone()));
+    let blob = xattr::build_apple_double(&attrs);
+
+    // id=2 的偏移与长度必须指向真实的资源叉数据
+    let be32 = |at: usize| u32::from_be_bytes([blob[at], blob[at + 1], blob[at + 2], blob[at + 3]]);
+    assert_eq!(be32(26), 9, "第一条应该是 FinderInfo");
+    assert_eq!(be32(38), 2, "第二条应该是资源叉");
+    let offset = be32(42) as usize;
+    let len = be32(46) as usize;
+    assert_eq!(&blob[offset..offset + len], fork.as_slice(), "资源叉数据不对");
+
+    let parsed = xattr::parse_apple_double(&blob);
+    assert_eq!(
+        parsed
+            .iter()
+            .find(|(name, _)| name == "com.apple.ResourceFork")
+            .map(|(_, value)| value.clone()),
+        Some(fork),
+        "解析回来的资源叉不对"
+    );
+}

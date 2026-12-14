@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "app": "bash scripts/build-app.sh",
-    "install-app": "bash scripts/install-app.sh"
+    "install-app": "bash scripts/install-app.sh",
+    "check": "bash scripts/check.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.5",

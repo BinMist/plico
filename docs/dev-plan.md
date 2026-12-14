@@ -1444,3 +1444,49 @@ AppleDouble 里两个反直觉的点，写错就白忙：
 - 未加密包行为不变（仍写 AppleDouble），`bsdtar` 同样是 exit 0。
 - 新增回归测试 `encrypted_zip_leaves_the_metadata_tree_out`（`tests/p28.rs`），钉住「加密包不含 `__MACOSX`」且内容能正确解回。
 - `cargo test --workspace` 全绿（新增 1 条，共 19 个测试文件全通过）、`npx vue-tsc --noEmit` 无错。
+
+### P33 收尾：真资源叉、zip64、一键回归
+
+计划里剩的三项缺陷一次清掉。
+
+#### D5 资源叉写真实数据
+
+`xattr.rs` 原来的 AppleDouble 把 `com.apple.ResourceFork` 当普通 xattr 塞进 ATTR 表，条目表里 id=2 只写了个长度 0 的占位——用 `xattr -p` 读回来是空的。改成和 `ditto` 同构：
+
+| 位置 | 之前 | 现在 |
+| --- | --- | --- |
+| ATTR 表 | 资源叉混在普通属性里 | 只放普通属性，资源叉被摘出去 |
+| 条目表 | 9 号 FinderInfo + 2 号空占位 | 9 号 FinderInfo 在前、2 号在后，指向文件尾的真实数据块 |
+| 没有资源叉时 | 长度 0 占位 | 偏移指到文件末尾、长度 0（与 ditto 一致） |
+| 读回 | 不解析 2 号 | 长度非 0 时还原成 `com.apple.ResourceFork` |
+
+验证：2048 字节假资源叉经 zip 往返后 `xattr -p -x` 两侧一致；`ditto -x -k` 解我们打的包，资源叉也一致（说明不是「只有自己能读」）。新增单测 `resource_fork_goes_into_the_id2_slot`，钉住条目顺序 9/2、2 号偏移长度指向真实块、解析能还原。
+
+#### D7 zip64：用强制开关代替 4 GiB 语料
+
+本机磁盘只剩 2.4 GiB（`target` 占 8.5G），造不出 4 GiB+ 语料。`zip_parallel.rs::write_archive` 顶部加了一个测试专用开关：
+
+```
+let force_zip64 = std::env::var_os("PLICO_FORCE_ZIP64").is_some();
+```
+
+它同时 OR 进 `big`（每条记录是否带 zip64 扩展字段）和 `needs_zip64`（是否写 zip64 EOCD + locator），所以一条命令就能把三段 64 位链路全走一遍。生产环境不设这个变量，行为与之前完全一致。
+
+验证：`PLICO_FORCE_ZIP64=1 plic add z64.zip src` 的产物 → `7zz t` 通过、`bsdtar -x` exit 0 且内容一致、Plico 自解一致。新增 `tests/zip64.rs`（独立进程，避免环境变量串到别的用例），断言产物里有 `50 4b 06 06`（zip64 EOCD）与 `50 4b 06 07`（locator）并能解回。
+
+**口径要说清**：真 >4 GiB 单文件、真 >65535 条目、真 >4 GiB 偏移这三种「量大到必须 64 位」的情形仍然没实测，覆盖的是「64 位编码路径本身」。等磁盘宽裕时再补，属于验证债而不是已知缺陷。
+
+#### D11 一键回归
+
+新脚本 `scripts/check.sh`，挂到 `npm run check`：
+
+| 段 | 做什么 |
+| --- | --- |
+| 依赖 | 缺 `7zz` 就下 `7z2301-mac.tar.xz`、缺 `rar` 就下 `rarmacos-arm-712.tar.gz`，缓存在 `~/.cache/plico-test`（不再依赖 `/tmp`，一清就整轮白跑）；再现场用 rar 压一份 `.rar` 给 `p2` 的读取用例 |
+| Rust | 导出 `PLICO_7ZZ` / `PLICO_RAR_CLI` / `PLICO_RAR` 后跑 `cargo test --workspace`；失败时额外 grep 出 `error` / `FAILED` / `panicked` 行，免得被 `tail` 截掉 |
+| 前端 | `npx vue-tsc --noEmit` |
+| 结论 | 一行通过/失败，退出码透传给 npm |
+
+依赖没备齐时直接退出 1，而不是「环境变量缺失 → 用例静默跳过 → 全绿」。这一点是脚本存在的意义：之前 `PLICO_RAR` 指到不存在的路径，那组用例只是 `eprintln!` 一句就过了。
+
+实测：冷启动下载 → 全量测试 → 类型检查一把过。

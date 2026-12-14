@@ -109,6 +109,9 @@ pub fn write(_path: &Path, _attrs: &[(String, Vec<u8>)]) -> usize {
 
 /// AppleDouble 里放 xattr 的那条记录号（对应 FinderInfo 块）。
 const ENTRY_FINDER_INFO: u32 = 9;
+/// 资源叉那条记录号；macOS 也把它当一条特殊 xattr 暴露出来。
+const ENTRY_RESOURCE_FORK: u32 = 2;
+const RESOURCE_FORK_NAME: &str = "com.apple.ResourceFork";
 const MAGIC: u32 = 0x0005_1607;
 const VERSION: u32 = 0x0002_0000;
 const ATTR_MAGIC: &[u8; 4] = b"ATTR";
@@ -139,15 +142,23 @@ pub fn build_apple_double(attrs: &[(String, Vec<u8>)]) -> Vec<u8> {
     const FINDER_LEN: usize = 34; // id=9 块开头：32B FinderInfo + 2B 对齐
     const ATTR_HEADER: usize = 36; // magic4 + 6×u32 + 条数4
 
-    // 条目表里除了 id=9，ditto 还会补一条空的 id=2（资源叉）；照着写，
-    // 少这一条时 ditto 仍能读，但和别的工具对不齐没有好处
     let block_start = HEADER_LEN + 24;
     let attr_start = block_start + FINDER_LEN;
     let data_start_base = attr_start + ATTR_HEADER;
 
+    // 资源叉单拎出来放 id=2：ditto 和归档实用工具都按这个约定读，混在 ATTR
+    // 表里它们认不出来，解包后属性在、资源叉丢。
+    let resource = attrs
+        .iter()
+        .find(|(name, _)| name == RESOURCE_FORK_NAME)
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default();
+    let plain: Vec<&(String, Vec<u8>)> =
+        attrs.iter().filter(|(name, _)| name != RESOURCE_FORK_NAME).collect();
+
     // 记录表：每个名字按 4 字节对齐；值区接在后面，同样对齐
     let mut table = Vec::new();
-    for (name, _) in attrs {
+    for (name, _) in &plain {
         table.extend_from_slice(&[0u8; 4]); // 值偏移占位
         table.extend_from_slice(&[0u8; 4]); // 值长度占位
         table.push(0); // 保留位，ditto 也写 0；名字长度从下一字节开始
@@ -161,8 +172,8 @@ pub fn build_apple_double(attrs: &[(String, Vec<u8>)]) -> Vec<u8> {
     }
 
     let mut data = Vec::new();
-    let mut offsets = Vec::with_capacity(attrs.len());
-    for (_, value) in attrs {
+    let mut offsets = Vec::with_capacity(plain.len());
+    for (_, value) in &plain {
         offsets.push((data_start_base + table.len() + data.len()) as u32);
         // 值区首尾相接，不补齐：ditto 就是这么写的，补齐会让长度对不上
         data.extend_from_slice(value);
@@ -170,7 +181,7 @@ pub fn build_apple_double(attrs: &[(String, Vec<u8>)]) -> Vec<u8> {
 
     // 回填记录表
     let mut cursor = 0usize;
-    for (index, (name, value)) in attrs.iter().enumerate() {
+    for (index, (name, value)) in plain.iter().enumerate() {
         table[cursor..cursor + 4].copy_from_slice(&offsets[index].to_be_bytes());
         table[cursor + 4..cursor + 8].copy_from_slice(&(value.len() as u32).to_be_bytes());
         cursor += 11 + name.len() + 1;
@@ -179,15 +190,17 @@ pub fn build_apple_double(attrs: &[(String, Vec<u8>)]) -> Vec<u8> {
         }
     }
 
-    let total_len = data_start_base + table.len() + data.len();
-    let mut attr = Vec::with_capacity(ATTR_HEADER + table.len() + data.len());
+    let attr_len = ATTR_HEADER + table.len() + data.len();
+    let finder_len = FINDER_LEN + attr_len;
+    let total_len = block_start + finder_len + resource.len();
+    let mut attr = Vec::with_capacity(attr_len);
     attr.extend_from_slice(ATTR_MAGIC);
     attr.extend_from_slice(&0u32.to_be_bytes()); // 调试标记
     attr.extend_from_slice(&(total_len as u32).to_be_bytes()); // 整份记录长度
     attr.extend_from_slice(&((data_start_base + table.len()) as u32).to_be_bytes()); // 值区起点（绝对）
     attr.extend_from_slice(&(data.len() as u32).to_be_bytes());
     attr.extend_from_slice(&[0u8; 12]); // 保留
-    attr.extend_from_slice(&(attrs.len() as u32).to_be_bytes());
+    attr.extend_from_slice(&(plain.len() as u32).to_be_bytes());
     attr.extend_from_slice(&table);
     attr.extend_from_slice(&data);
 
@@ -198,13 +211,14 @@ pub fn build_apple_double(attrs: &[(String, Vec<u8>)]) -> Vec<u8> {
     out.extend_from_slice(&2u16.to_be_bytes());
     out.extend_from_slice(&ENTRY_FINDER_INFO.to_be_bytes());
     out.extend_from_slice(&(block_start as u32).to_be_bytes());
-    out.extend_from_slice(&((total_len - block_start) as u32).to_be_bytes());
-    // 空的资源叉条目：偏移指到文件末尾，长度 0
-    out.extend_from_slice(&2u32.to_be_bytes());
-    out.extend_from_slice(&(total_len as u32).to_be_bytes());
-    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&(finder_len as u32).to_be_bytes());
+    // 资源叉条目：没有资源叉时退化成「偏移指到文件末尾、长度 0」，与 ditto 一致
+    out.extend_from_slice(&ENTRY_RESOURCE_FORK.to_be_bytes());
+    out.extend_from_slice(&((block_start + finder_len) as u32).to_be_bytes());
+    out.extend_from_slice(&(resource.len() as u32).to_be_bytes());
     out.extend_from_slice(&[0u8; FINDER_LEN]);
     out.extend_from_slice(&attr);
+    out.extend_from_slice(&resource);
     out
 }
 
@@ -226,6 +240,15 @@ pub fn parse_apple_double(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
         let Some(id) = be32(at) else { break };
         let Some(offset) = be32(at + 4) else { break };
         let Some(len) = be32(at + 8) else { break };
+        if id == ENTRY_RESOURCE_FORK {
+            // 有内容的资源叉还原成同名 xattr；长度 0 的是占位，跳过
+            if let Some(chunk) = bytes.get(offset as usize..offset as usize + len as usize) {
+                if !chunk.is_empty() {
+                    out.push((RESOURCE_FORK_NAME.to_string(), chunk.to_vec()));
+                }
+            }
+            continue;
+        }
         if id != ENTRY_FINDER_INFO {
             continue;
         }
