@@ -17,6 +17,11 @@ zip = { version = "9", default-features = false, features = ["deflate", "aes-cry
 tar = "0.4"
 flate2 = "1"
 crc32fast = "1"
+# zip 的 AES-256（WinZip AE-2）自己实现：并行压缩要求逐条目独立加密封包
+aes = "0.9"
+ctr = "0.10"
+hmac = "0.13"
+sha1 = "0.11"
 clap = { version = "4", features = ["derive"] }
 
 [profile.release]

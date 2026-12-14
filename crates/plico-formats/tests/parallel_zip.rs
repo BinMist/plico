@@ -118,3 +118,46 @@ fn progress_reaches_total() {
     assert_eq!(files_done, 40);
     let _ = fs::remove_dir_all(&root);
 }
+/// AES-256（AE-2）走并行路径：多条目 + 大条目都要能解回来，密码错必须报错
+#[test]
+fn encrypted_parallel_roundtrip() {
+    let root = temp_dir("aes");
+    let src = root.join("src");
+    fs::create_dir_all(src.join("nested")).unwrap();
+    for i in 0..24 {
+        fs::write(src.join(format!("n{i:02}.txt")), format!("条目 {i}\n").repeat(i + 1)).unwrap();
+    }
+    // 超过 16 MiB，走临时 spool + AES 流式加密
+    let blob: Vec<u8> = (0..18 * 1024 * 1024).map(|i| (i % 253) as u8).collect();
+    fs::write(src.join("nested/blob.bin"), &blob).unwrap();
+
+    let archive = root.join("enc.zip");
+    let mut opts = zip_opts(5);
+    opts.password = Some("plico-123".to_string());
+    create(&archive, &[src], &opts, &mut |_| {}, &|| false).unwrap();
+
+    // 头部特征：加密条目方法必须是 99，且带 0x9901 extra
+    let raw = fs::read(&archive).unwrap();
+    assert!(
+        raw.windows(4).any(|w| w == [0x50, 0x4b, 0x03, 0x04]),
+        "本地头签名"
+    );
+    let has_aes_extra = raw.windows(2).any(|w| w == [0x01, 0x99]);
+    assert!(has_aes_extra, "必须写 WinZip AES 的 0x9901 extra");
+
+    let dest = root.join("out");
+    fs::create_dir_all(&dest).unwrap();
+    let mut ex = ExtractOptions::new(&dest);
+    ex.password = Some("plico-123".to_string());
+    extract(&archive, &ex, &mut |_| {}, &|| false).unwrap();
+    assert_eq!(fs::read(dest.join("src/nested/blob.bin")).unwrap(), blob);
+
+    // 错密码：必须失败而不是解出一堆垃圾
+    let wrong_dir = root.join("wrong");
+    fs::create_dir_all(&wrong_dir).unwrap();
+    let mut wrong = ExtractOptions::new(&wrong_dir);
+    wrong.password = Some("nope".to_string());
+    assert!(extract(&archive, &wrong, &mut |_| {}, &|| false).is_err());
+
+    let _ = fs::remove_dir_all(&root);
+}

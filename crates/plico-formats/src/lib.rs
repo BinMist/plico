@@ -11,6 +11,7 @@ mod stage;
 mod stream_reader;
 pub mod technical;
 mod tar_reader;
+mod zip_aes;
 mod zip_parallel;
 mod zip_reader;
 mod zip_time;

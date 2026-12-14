@@ -102,7 +102,8 @@ impl SpoolWriter {
 
     fn finish(mut self) -> io::Result<Spool> {
         if let Some(file) = self.file.take() {
-            file.sync_data()?;
+            // 不 fsync：spool 是同一个进程马上要读回的临时数据，落不落盘无所谓，
+            // 反而会把上百 MB 脏页同步刷下去（实测一次多花 15 s）
             let len = file.metadata()?.len();
             drop(file);
             if let Spool::Temp { len: slot, .. } = &mut self.spool {
@@ -144,6 +145,8 @@ struct Done {
     size: u64,
     /// 0 = stored，8 = deflate；跟着数据一起记下来，写头时不能再改
     method: u16,
+    /// AES-256（WinZip AE-2）：方法字段写 99，压缩后大小含 salt/校验值/认证码
+    encrypted: bool,
     compressed: Spool,
 }
 
@@ -152,6 +155,7 @@ pub fn write_parallel(
     archive: &Path,
     entries: &[EntrySpec],
     level: u32,
+    password: Option<&str>,
     files_total: usize,
     bytes_total: u64,
     report: &mut CreateReport,
@@ -188,7 +192,7 @@ pub fn write_parallel(
                     break;
                 }
                 let entry = &entries[index];
-                let result = compress_entry(entry, index, level, &bytes_done, &cancel);
+                let result = compress_entry(entry, index, level, password, &bytes_done, &cancel);
                 if result.is_ok() {
                     files_done.fetch_add(1, Ordering::Relaxed);
                 }
@@ -267,6 +271,7 @@ fn compress_entry(
     entry: &EntrySpec,
     index: usize,
     level: u32,
+    password: Option<&str>,
     bytes_done: &AtomicU64,
     cancel: &AtomicBool,
 ) -> std::result::Result<Done, String> {
@@ -280,64 +285,50 @@ fn compress_entry(
             crc: 0,
             size: 0,
             method: 0,
+            encrypted: false,
             compressed: Spool::Mem(Vec::new()),
         });
     }
 
     let file = File::open(&entry.source).map_err(|e| format!("{}: {e}", entry.name))?;
     let hint = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let writer = SpoolWriter::new(hint > MEMORY_LIMIT)
+    let mut spool = SpoolWriter::new(hint > MEMORY_LIMIT)
         .map_err(|e| format!("建临时文件失败：{e}"))?;
 
-    let mut hasher = crc32fast::Hasher::new();
-    let size;
-    let compressed = if level == 0 {
-        let mut writer = writer;
-        let mut reader = io::BufReader::with_capacity(CHUNK, file);
-        let mut buf = vec![0u8; CHUNK];
-        let mut total = 0u64;
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("已取消".to_string());
-            }
-            let read = reader.read(&mut buf).map_err(|e| e.to_string())?;
-            if read == 0 {
-                break;
-            }
-            hasher.update(&buf[..read]);
-            writer.write_all(&buf[..read]).map_err(|e| e.to_string())?;
-            total += read as u64;
-            bytes_done.fetch_add(read as u64, Ordering::Relaxed);
+    // 加密时先把 salt 与口令校验值写进 spool，后面接着就是密文与认证码——
+    // 和 WinZip AE-2 要求的「salt + 校验值 + 密文 + 认证码」顺序一致
+    let sink = match password {
+        Some(pw) => {
+            let salt = crate::zip_aes::random_salt().map_err(|e| format!("取随机 salt 失败：{e}"))?;
+            let keys = crate::zip_aes::derive(pw.as_bytes(), &salt);
+            spool.write_all(&salt).map_err(|e| e.to_string())?;
+            spool.write_all(&keys.verify).map_err(|e| e.to_string())?;
+            Sink::Aes(crate::zip_aes::AesWriter::new(spool, &keys))
         }
-        size = total;
-        writer.finish().map_err(|e| e.to_string())?
+        None => Sink::Plain(spool),
+    };
+
+    let mut hasher = crc32fast::Hasher::new();
+    let reader = io::BufReader::with_capacity(CHUNK, file);
+    let (size, compressed) = if level == 0 {
+        let mut sink = sink;
+        let total = pump(reader, &mut sink, &mut hasher, bytes_done, cancel)
+            .map_err(|e| e.to_string())?;
+        let spool = sink.finish().map_err(|e| e.to_string())?;
+        (total, spool)
     } else {
         // 夹到 8：flate2 走 zlib-rs 后端时 level 9 反而比 8 差 1.8%
         // （实测 80 MB 文本：lv7/8 = 50.59 MB，lv9 = 51.55 MB），
         // 所以「极限」也按 8 跑，别让用户选了最高档反而更大
         let mut encoder = flate2::write::DeflateEncoder::new(
-            writer,
+            sink,
             flate2::Compression::new(level.clamp(1, 8)),
         );
-        let mut reader = io::BufReader::with_capacity(CHUNK, file);
-        let mut buf = vec![0u8; CHUNK];
-        let mut total = 0u64;
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("已取消".to_string());
-            }
-            let read = reader.read(&mut buf).map_err(|e| e.to_string())?;
-            if read == 0 {
-                break;
-            }
-            hasher.update(&buf[..read]);
-            encoder.write_all(&buf[..read]).map_err(|e| e.to_string())?;
-            total += read as u64;
-            bytes_done.fetch_add(read as u64, Ordering::Relaxed);
-        }
-        size = total;
-        let writer = encoder.finish().map_err(|e| e.to_string())?;
-        writer.finish().map_err(|e| e.to_string())?
+        let total = pump(reader, &mut encoder, &mut hasher, bytes_done, cancel)
+            .map_err(|e| e.to_string())?;
+        let sink = encoder.finish().map_err(|e| e.to_string())?;
+        let spool = sink.finish().map_err(|e| e.to_string())?;
+        (total, spool)
     };
 
     Ok(Done {
@@ -349,8 +340,127 @@ fn compress_entry(
         crc: hasher.finalize(),
         size,
         method: if level == 0 { 0 } else { 8 },
+        encrypted: password.is_some(),
         compressed,
     })
+}
+
+/// 压缩链的末端：可能是裸 spool，也可能外面套了一层 AES
+enum Sink {
+    Plain(SpoolWriter),
+    Aes(crate::zip_aes::AesWriter<SpoolWriter>),
+}
+
+impl Sink {
+    /// 收尾：AES 先把 10 字节认证码写进 spool，再交还 spool
+    fn finish(self) -> io::Result<Spool> {
+        match self {
+            Sink::Plain(writer) => writer.finish(),
+            Sink::Aes(writer) => {
+                let (writer, _cipher_len) = writer.finish()?;
+                writer.finish()
+            }
+        }
+    }
+}
+
+impl Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Sink::Plain(writer) => writer.write(buf),
+            Sink::Aes(writer) => writer.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Sink::Plain(writer) => writer.flush(),
+            Sink::Aes(writer) => writer.flush(),
+        }
+    }
+}
+
+/// 把源数据灌进压缩链，同时算 CRC、累进度、看取消
+fn pump<R: Read, W: Write>(
+    mut reader: R,
+    sink: &mut W,
+    hasher: &mut crc32fast::Hasher,
+    bytes_done: &AtomicU64,
+    cancel: &AtomicBool,
+) -> io::Result<u64> {
+    let mut buf = vec![0u8; CHUNK];
+    let mut total = 0u64;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::other("已取消"));
+        }
+        let read = reader.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+        sink.write_all(&buf[..read])?;
+        total += read as u64;
+        bytes_done.fetch_add(read as u64, Ordering::Relaxed);
+    }
+    Ok(total)
+}
+
+
+/// AES 条目的真实压缩方法；不加密时返回 `None`
+fn aes_actual_method(encrypted: bool, method: u16) -> Option<u16> {
+    if encrypted {
+        Some(method)
+    } else {
+        None
+    }
+}
+
+/// WinZip AES 的 0x9901 extra：版本(AE-2) + "AE" + 密钥强度(3 = 256 位) + 真实方法
+fn push_aes_extra(extra: &mut Vec<u8>, actual_method: u16) {
+    extra.extend_from_slice(&0x9901u16.to_le_bytes());
+    extra.extend_from_slice(&7u16.to_le_bytes());
+    extra.extend_from_slice(&2u16.to_le_bytes()); // 2 = AE-2
+    extra.extend_from_slice(b"AE");
+    extra.push(3); // AES-256
+    extra.extend_from_slice(&actual_method.to_le_bytes());
+}
+
+/// 加密条目头里方法字段写 99（WinZip AES 的约定），真实方法在 extra 里
+fn stored_method(encrypted: bool, method: u16) -> u16 {
+    if encrypted {
+        99
+    } else {
+        method
+    }
+}
+
+/// 头里要的版本号：AES 要求 51，zip64 要求 45
+fn version_needed(encrypted: bool, big: bool) -> u16 {
+    if encrypted {
+        51
+    } else if big {
+        45
+    } else {
+        20
+    }
+}
+
+/// AE-2 不校验 CRC，字段必须写 0（写了反而被部分工具当成损坏）
+fn header_crc(encrypted: bool, crc: u32) -> u32 {
+    if encrypted {
+        0
+    } else {
+        crc
+    }
+}
+
+fn flags(encrypted: bool) -> u16 {
+    if encrypted {
+        FLAG_UTF8 | 0x0001
+    } else {
+        FLAG_UTF8
+    }
 }
 
 /// zip 记录里用到的常量
@@ -383,31 +493,36 @@ fn write_archive(
             .mtime
             .and_then(unix_to_dos_pair)
             .unwrap_or((0, 0x0021)); // 1980-01-01，和 zip crate 的默认值一致
-        let method = item.method;
-
         let csize = item.compressed.len();
         let big = item.size >= U32_MAX || csize >= U32_MAX || local_offset >= U32_MAX;
 
         // --- local file header ---
-        let mut header = Vec::with_capacity(64 + name_bytes.len());
+        let mut extra: Vec<u8> = Vec::new();
+        if let Some(actual) = aes_actual_method(item.encrypted, item.method) {
+            push_aes_extra(&mut extra, actual);
+        }
+        if big {
+            // zip64：本条目的大小与偏移都要用 64 位版本，先占位再填
+            extra.extend_from_slice(&0x0001u16.to_le_bytes());
+            extra.extend_from_slice(&16u16.to_le_bytes());
+            extra.extend_from_slice(&item.size.to_le_bytes());
+            extra.extend_from_slice(&csize.to_le_bytes());
+        }
+
+        let mut header = Vec::with_capacity(64 + name_bytes.len() + extra.len());
         header.extend_from_slice(&SIG_LOCAL.to_le_bytes());
-        header.extend_from_slice(&(if big { 45u16 } else { 20u16 }).to_le_bytes());
-        header.extend_from_slice(&FLAG_UTF8.to_le_bytes());
-        header.extend_from_slice(&method.to_le_bytes());
+        header.extend_from_slice(&version_needed(item.encrypted, big).to_le_bytes());
+        header.extend_from_slice(&flags(item.encrypted).to_le_bytes());
+        header.extend_from_slice(&stored_method(item.encrypted, item.method).to_le_bytes());
         header.extend_from_slice(&time.to_le_bytes());
         header.extend_from_slice(&date.to_le_bytes());
-        header.extend_from_slice(&item.crc.to_le_bytes());
+        header.extend_from_slice(&header_crc(item.encrypted, item.crc).to_le_bytes());
         header.extend_from_slice(&(if big { U32_MAX as u32 } else { csize as u32 }).to_le_bytes());
         header.extend_from_slice(&(if big { U32_MAX as u32 } else { item.size as u32 }).to_le_bytes());
         header.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        header.extend_from_slice(&(if big { 20u16 } else { 0u16 }).to_le_bytes());
+        header.extend_from_slice(&(extra.len() as u16).to_le_bytes());
         header.extend_from_slice(name_bytes);
-        if big {
-            header.extend_from_slice(&0x0001u16.to_le_bytes()); // zip64 extra
-            header.extend_from_slice(&16u16.to_le_bytes());
-            header.extend_from_slice(&item.size.to_le_bytes());
-            header.extend_from_slice(&csize.to_le_bytes());
-        }
+        header.extend_from_slice(&extra);
         out.write_all(&header)?;
         offset += header.len() as u64;
 
@@ -425,7 +540,8 @@ fn write_archive(
             name: item.name.clone(),
             is_dir: item.is_dir,
             mode: item.mode,
-            method,
+            method: item.method,
+            encrypted: item.encrypted,
             time,
             date,
             crc: item.crc,
@@ -444,19 +560,31 @@ fn write_archive(
             || record.csize >= U32_MAX
             || record.local_offset >= U32_MAX;
 
-        let mut entry = Vec::with_capacity(80 + name_bytes.len());
+        let mut extra: Vec<u8> = Vec::new();
+        if let Some(actual) = aes_actual_method(record.encrypted, record.method) {
+            push_aes_extra(&mut extra, actual);
+        }
+        if big {
+            extra.extend_from_slice(&0x0001u16.to_le_bytes());
+            extra.extend_from_slice(&24u16.to_le_bytes());
+            extra.extend_from_slice(&record.size.to_le_bytes());
+            extra.extend_from_slice(&record.csize.to_le_bytes());
+            extra.extend_from_slice(&record.local_offset.to_le_bytes());
+        }
+
+        let mut entry = Vec::with_capacity(80 + name_bytes.len() + extra.len());
         entry.extend_from_slice(&SIG_CD.to_le_bytes());
         entry.extend_from_slice(&((3u16 << 8) | 45).to_le_bytes()); // made by: unix
-        entry.extend_from_slice(&(if big { 45u16 } else { 20u16 }).to_le_bytes());
-        entry.extend_from_slice(&FLAG_UTF8.to_le_bytes());
-        entry.extend_from_slice(&record.method.to_le_bytes());
+        entry.extend_from_slice(&version_needed(record.encrypted, big).to_le_bytes());
+        entry.extend_from_slice(&flags(record.encrypted).to_le_bytes());
+        entry.extend_from_slice(&stored_method(record.encrypted, record.method).to_le_bytes());
         entry.extend_from_slice(&record.time.to_le_bytes());
         entry.extend_from_slice(&record.date.to_le_bytes());
-        entry.extend_from_slice(&record.crc.to_le_bytes());
+        entry.extend_from_slice(&header_crc(record.encrypted, record.crc).to_le_bytes());
         entry.extend_from_slice(&(if big { U32_MAX as u32 } else { record.csize as u32 }).to_le_bytes());
         entry.extend_from_slice(&(if big { U32_MAX as u32 } else { record.size as u32 }).to_le_bytes());
         entry.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        entry.extend_from_slice(&(if big { 28u16 } else { 0u16 }).to_le_bytes()); // extra len
+        entry.extend_from_slice(&(extra.len() as u16).to_le_bytes()); // extra len
         entry.extend_from_slice(&0u16.to_le_bytes()); // comment len
         entry.extend_from_slice(&0u16.to_le_bytes()); // disk start
         entry.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
@@ -467,13 +595,7 @@ fn write_archive(
         entry.extend_from_slice(&external.to_le_bytes());
         entry.extend_from_slice(&(if big { U32_MAX as u32 } else { record.local_offset as u32 }).to_le_bytes());
         entry.extend_from_slice(name_bytes);
-        if big {
-            entry.extend_from_slice(&0x0001u16.to_le_bytes());
-            entry.extend_from_slice(&24u16.to_le_bytes());
-            entry.extend_from_slice(&record.size.to_le_bytes());
-            entry.extend_from_slice(&record.csize.to_le_bytes());
-            entry.extend_from_slice(&record.local_offset.to_le_bytes());
-        }
+        entry.extend_from_slice(&extra);
         out.write_all(&entry)?;
         cd_size += entry.len() as u64;
     }
@@ -520,6 +642,7 @@ struct CdRecord {
     is_dir: bool,
     mode: u32,
     method: u16,
+    encrypted: bool,
     time: u16,
     date: u16,
     crc: u32,
