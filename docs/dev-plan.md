@@ -1137,3 +1137,69 @@ let use_7zz = format == SevenZ && find_7zz().is_some();
 - 进度只能按 7zz 的百分比走，拿不到「当前文件名」；内置 writer 那条能报文件名。
 - 找不到 7zz 时退回内置 writer：此时「加密 / 固实 / 保留符号链接」仍会明确报错（内置做不到），不会静默降级。
 - 非固实仍是默认（和改之前一致）；Keka 默认固实，要不要跟它对齐另议。
+
+## P26・appex 装配进构建脚本 + Probe.app 差异定位（2026-12-14）
+
+结论先行两条：
+
+1. **扩展「装不上」和签名身份无关，是两条流程问题**：①发布/审查走的是裸 `tauri build`，它根本不认 appex，产出的 `Contents/PlugIns` 是空的；②手动装的时候先 `pluginkit -a <appex>` 再注册宿主，pkd 会把它当「不属于任何 app 的孤立插件」，于是报那句把人带偏的 `plug-ins outside containing apps must be protected by SIP`。
+2. 现在 `npm run app` 一条命令出「扩展齐全 + 自检通过」的包，`npm run install-app` 装上并注册（宿主先于 appex），发包脚本也改成走前者。
+
+### Probe.app 与当前包的差异
+
+`~/Applications/Probe.app` 是之前手搓的最小宿主 + 抽屉里唯一一个 QuickLook appex，它一直是能注册的，所以「它行、Plico 不行」的差异很值得抄。
+
+| 维度 | Probe.app | 旧 Plico.app（裸 build） | 现在 |
+| --- | --- | --- | --- |
+| 宿主签名 | adhoc | adhoc | Apple Development（Team MCJL6VLRBQ） |
+| 宿主 entitlements | 无 | 有（硬运行时相关） | 同旧 |
+| appex 签名 | adhoc | —（没有 appex） | Apple Development |
+| appex entitlements | app-sandbox + user-selected.read-only | — | 同 Probe |
+| PlugIns 内容 | ZipQL.appex | **空目录** | FinderSync + QuickLook |
+| 位置 | ~/Applications | /Applications | /Applications |
+| 注册结果 | 成功 | 无插件可注册 | 成功 |
+
+结论：**adhoc 完全够用**——Probe 从签名到沙箱标记都是 adhoc，照样被 pkd 接受。所以「必须买 Developer ID 才能加载扩展」是错的，买不买只影响公证和 Gatekeeper 首启体验。真正缺的是「包里有东西」和「注册顺序」。
+
+### SIP 报错的复现与定性
+
+同一份 adhoc 包，只换注册方式，结果完全不同：
+
+| 实验 | 宿主位置 | 注册动作 | pkd 结果 |
+| --- | --- | --- | --- |
+| A | /tmp | 只 `pluginkit -a appex` | ✗ `plug-ins outside containing apps must be protected by SIP` |
+| B | /tmp | 先 `lsregister -f 宿主` 再 `pluginkit -a appex` | ✓ 注册成功 |
+| C | ~/Applications | 先 lsregister 再 -a | ✓ |
+| D | /Applications | 先 lsregister 再 -a | ✓ |
+| E | 任意 | appex 不带 app-sandbox 重签 | ✗ `plug-ins must be sandboxed`（这条是字面意思） |
+
+也就是说这句「SIP」是**误导性的旁支报错**：pkd 解析不出 appex 的宿主（LaunchServices 还不认识这个 app），就把它当独立插件，独立插件必须待在 SIP 保护区里。宿主一注册，containment 立刻成立，同一个 /tmp 路径也能过。此前记的「装 /tmp 或 ~/Applications 被拒」是当时少了宿主注册这一步。
+
+顺带确认另一条纪律：appex 必须带 `com.apple.security.app-sandbox`，否则 pkd 只丢一句 `plug-ins must be sandboxed` 就忽略，Finder 里什么都不显示。
+
+### 改了什么
+
+| 文件 | 变更 |
+| --- | --- |
+| `scripts/build-app.sh`（新） | 打包 → 注入两个 appex → 统一重签 → 自检；自检不过非零退出 |
+| `scripts/install-app.sh`（新） | 停旧实例 → 覆盖安装 → **先 lsregister 宿主、再 pluginkit -a appex** → 校验注册 → 后台启动 |
+| `scripts/release.sh` | 两步（裸 build + build-extensions）合并成 `./scripts/build-app.sh`，避免再退回裸 build |
+| `package.json` | 新增 `npm run app` / `npm run install-app` |
+| `scripts/build-extensions.sh` | 沙箱校验从 `codesign … \| grep -q` 改成先收全再匹配 |
+
+最后那条是踩出来的：`set -euo pipefail` 下 `codesign … | grep -q` 会因为 grep 提前退出把 codesign 打成 SIGPIPE，整条流水线返回 141，被 `if` 判成「沙箱标记丢了」。同理 `codesign … | awk '{…; exit}'` 也会 141——自检里两处都改成读全量再匹配。
+
+自检内容：两个 appex 存在、各自 `codesign --verify --strict` 通过、都带 app-sandbox、宿主签名校验通过、随包 7zz 在、打印签名的 Authority 与 TeamIdentifier。缺一项就退出非零，不会再产出「看起来成功其实没扩展」的包。
+
+### 验证
+
+- `npm run app` 全流程通过，产物 `Contents/PlugIns` 两个 appex 齐全，宿主签名 `Apple Development: 136208716@qq.com (LFG25526BM)` / Team `MCJL6VLRBQ`。
+- `npm run install-app` 后 `pluginkit -m -i app.plico.desktop.FinderSync` 显示 `+`（已启用），quicklook 也在列表里，Parent Bundle 指向 `/Applications/Plico.app`。
+- `cargo test --workspace` 30 个测试套件全绿，`vue-tsc --noEmit` 无错。
+
+### 已知边界
+
+- **QuickLook 运行期没验到**：`qlmanage -t/-p` 在本会话里挂死（老问题，4099 连不上 UI service），只能确认注册状态，缩略图/预览是否真的画出来要你在访达里亲自看。
+- **Finder 菜单没自动验**：`pluginkit` 显示已启用，但「右键 → 用 Plico 压缩」是否出现属于 GUI 行为，需要你点一下确认。
+- 扩展仍是 arm64 单架构，跟主程序一致；要不要出 x86_64 等 Developer ID 决定一起定。
+- Release 通道没跑（`release.sh` 会传 Gitee 并改 latest.json），本轮只验证到「构建 + 安装 + 注册」。

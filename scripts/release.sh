@@ -35,12 +35,9 @@ if [[ -z "$NOTES" ]]; then
 fi
 
 echo "→ 打包 $VERSION"
-export TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY")"
-export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat "$KEY_PW_FILE")"
-npm run tauri build -- --bundles app
-
-echo "→ 注入两个扩展（Finder Sync + QuickLook）并重签"
-./scripts/build-extensions.sh
+# 打包 + 注入两个 appex + 统一签名 + 自检，全在这一步里；
+# 不要退回裸 `tauri build`——那样出的包 PlugIns 是空的，扩展在发布产物里直接失踪。
+./scripts/build-app.sh
 
 echo "→ 用成品 app 打 dmg"
 ./scripts/package-dmg.sh

@@ -60,7 +60,7 @@ codesign --force --sign "$IDENTITY" --timestamp=none "$APP"
 echo "→ 校验签名与沙盒标记"
 codesign --verify --strict "$APP"
 for ITEM in PlicoFinderSync.appex PlicoQuickLook.appex; do
-  if codesign -d --entitlements - "$APP/Contents/PlugIns/$ITEM" 2>&1 | grep -q app-sandbox; then
+  if ENT="$(codesign -d --entitlements - "$APP/Contents/PlugIns/$ITEM" 2>&1 || true)" && [[ "$ENT" == *app-sandbox* ]]; then
     echo "  ✓ $ITEM 带 app-sandbox"
   else
     echo "  ✗ $ITEM 的 app-sandbox 丢了，扩展不会被加载" >&2
