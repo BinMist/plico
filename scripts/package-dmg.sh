@@ -17,6 +17,12 @@ if [[ ! -d "$APP" ]]; then
   echo "找不到 $APP，先跑 build-finder-sync.sh" >&2
   exit 1
 fi
+for ITEM in PlicoFinderSync.appex PlicoQuickLook.appex; do
+  if [[ ! -d "$APP/Contents/PlugIns/$ITEM" ]]; then
+    echo "$APP 里缺少 $ITEM；先跑 scripts/build-extensions.sh" >&2
+    exit 1
+  fi
+done
 if [[ ! -x "$SCRIPT" ]]; then
   echo "找不到 $SCRIPT；先跑一次 npm run tauri build -- --bundles dmg 生成它" >&2
   exit 1

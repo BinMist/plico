@@ -39,8 +39,8 @@ export TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY")"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat "$KEY_PW_FILE")"
 npm run tauri build -- --bundles app
 
-echo "→ 注入 Finder 扩展并重签"
-./scripts/build-finder-sync.sh
+echo "→ 注入两个扩展（Finder Sync + QuickLook）并重签"
+./scripts/build-extensions.sh
 
 echo "→ 用成品 app 打 dmg"
 ./scripts/package-dmg.sh

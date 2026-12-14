@@ -62,6 +62,11 @@ rm -rf "$APP/Contents/PlugIns/PlicoFinderSync.appex"
 mkdir -p "$APP/Contents/PlugIns"
 cp -R "$APPEX" "$APP/Contents/PlugIns/"
 
+if [[ "${PLICO_SKIP_FINAL_SIGN:-0}" == "1" ]]; then
+  echo "→ 跳过最终签名（由 build-extensions.sh 统一做）"
+  exit 0
+fi
+
 echo "→ 签名随包的 7zz"
 # 7zz 是随 app 分发的外部可执行文件，属于嵌套代码，必须在内层先签好，
 # 否则外层 app 的签名校验过不去。

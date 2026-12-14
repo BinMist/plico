@@ -956,3 +956,37 @@ RAR 是专有格式，7-Zip 只有解压代码（unRAR 许可也明令不许拿�
 - 列表上限 400 条，超出时 `truncated = true`，界面目前不显示「还有 N 条」的提示。
 - appex 依赖宿主在 `/Applications`，开发态从 `target/release` 直接跑时 `pluginkit` 能登记，但预览是否生效未测——正式安装路径不受影响。
 - 服务菜单是静态文案：改了默认格式不会改菜单标题，只有结果提示会变。
+
+## P24a 扩展装配合并（2026-12-14）
+
+结论先行：**装配缺口堵上了**——一个命令就能把两个扩展一起装进 `Plico.app`，dmg 里能查到两个 appex；但装配过程中撞到一个新的真问题：**pkd 拒绝加载这两个扩展**（详见下文「新发现」）。
+
+### 改了什么
+
+| 文件 | 改动 |
+| --- | --- |
+| `scripts/build-extensions.sh` | 新增。两个扩展脚本只负责产 appex 并单独签名（`PLICO_SKIP_FINAL_SIGN=1`），最后由它统一签嵌套的 `7zz`、签宿主、校验 `codesign --verify --strict`、逐个检查 appex 的 `app-sandbox`、注册并打印状态 |
+| `scripts/build-finder-sync.sh` | 加 `PLICO_SKIP_FINAL_SIGN`，被合并调用时不再自己重签宿主 |
+| `scripts/build-quicklook.sh` | 同上；`CFBundleShortVersionString` 从 `tauri.conf.json` 读，不再写死 `0.3.0` |
+| `scripts/package-dmg.sh` | 打 dmg 前断言两个 appex 都在，缺一个就退出 |
+| `scripts/release.sh` | `build-finder-sync.sh` 换成 `build-extensions.sh` |
+
+顺序为什么重要：两个脚本原本各自在结尾重签整个 app，谁后跑谁把对方已签的 appex 封进自己的签名里，并且 `7zz` 只在前一个脚本里签——顺序一错就出现「一个扩展在、另一个不在」或「7zz 签名失效」。
+
+实跑结果：`PlugIns/` 两个 appex 齐、`codesign --verify --strict` 通过、dmg 挂载后同样两个 appex 都在、`pluginkit -m` 里两个 bundle id 都登记。
+
+### 新发现：扩展被 pkd 拒收
+
+`pbs`/`pluginkit` 一切正常，但 Finder 里既没有访达扩展的右键项，日志里是这个：
+
+```
+pkd: rejecting; Ignoring mis-configured plugin at [/Applications/Plico.app/Contents/PlugIns/PlicoQuickLook.appex]:
+     plug-ins outside containing apps must be protected by SIP.
+Finder: Plugin <app.plico.desktop.FinderSync> ... must have pid! Extension request will fail
+```
+
+已排除的因素：`codesign --verify --strict` 两个 appex 与宿主都通过；沙盒 entitlements 都在（`app-sandbox` + `files.user-selected.*`）；宿主与扩展同签名、同 TeamIdentifier；app 放在 `/Applications`；`lsregister -f` + `pluginkit -a` + `killall Finder` 都做过；换成全新路径 `/Applications/PlicoTest.app` 同样被拒——**不是 pkd 缓存**。
+
+值得注意：上一轮 P23 里 QuickLook 在 `/Applications/Probe.app` 是**真的被加载过的**（空格预览出过条目表）。现在同一套 appex 在 Plico.app 里被拒，说明成功条件里还有一个我们没定位到的变量（很可能与 PK23 时 Probe 的构造方式或签名状态有关）。**在定位清楚之前，不能声称两个扩展装好即可用。**
+
+留给下一步：对照 Probe 与当前包的差异（逐个字段比对 Info.plist、签名 flags、entitlements、目录结构、`SecStaticCodeCheckValidity` 结果），必要时抓 `pkd` 的 `--predicate 'process == "pkd"'` 全量日志看它到底拿哪条判据拒的。

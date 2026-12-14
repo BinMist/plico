@@ -12,6 +12,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="${1:-$ROOT/target/release/bundle/macos/Plico.app}"
 SRC="$ROOT/src-tauri/quicklook"
+VERSION="$(python3 -c 'import json;print(json.load(open("'"$ROOT"'/src-tauri/tauri.conf.json"))["version"])')"
 BUNDLE_ID="app.plico.desktop.quicklook"
 IDENTITY="${PLICO_SIGN_IDENTITY:--}"
 
@@ -48,7 +49,7 @@ cat > "$APPEX/Contents/Info.plist" <<PLIST
 	<key>CFBundleDisplayName</key><string>Plico 预览</string>
 	<key>CFBundleExecutable</key><string>PlicoQuickLook</string>
 	<key>CFBundlePackageType</key><string>XPC!</string>
-	<key>CFBundleShortVersionString</key><string>0.3.0</string>
+	<key>CFBundleShortVersionString</key><string>${VERSION}</string>
 	<key>CFBundleVersion</key><string>1</string>
 	<key>LSMinimumSystemVersion</key><string>12.0</string>
 	<key>NSExtension</key><dict>
@@ -83,10 +84,14 @@ cat > "$WORK/entitlements.plist" <<'PLIST'
 </dict></plist>
 PLIST
 
-echo "→ 签名（扩展单独带沙盒 entitlements，宿主整体重签）"
+echo "→ 签名扩展（带沙盒 entitlements）"
 codesign -f -s "$IDENTITY" --entitlements "$WORK/entitlements.plist" "$APPEX"
-codesign -f -s "$IDENTITY" "$APP"
-codesign --verify --deep --strict "$APP" || true
+
+if [[ "${PLICO_SKIP_FINAL_SIGN:-0}" != "1" ]]; then
+  echo "→ 重签宿主"
+  codesign -f -s "$IDENTITY" "$APP"
+  codesign --verify --strict "$APP" || true
+fi
 
 echo "→ 向 LaunchServices / PlugInKit 注册"
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
