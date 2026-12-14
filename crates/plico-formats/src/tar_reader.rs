@@ -110,6 +110,10 @@ impl TarReader {
         on_progress: &mut dyn FnMut(Progress),
         should_cancel: &dyn Fn() -> bool,
     ) -> Result<ExtractReport> {
+        // 与 zip 那条一致：任务一开始就被取消时不建目录、不落任何字节
+        if should_cancel() {
+            return Err(PlicoError::Cancelled);
+        }
         let mut report = ExtractReport::default();
         let mut dirs = DirStamps::default();
         let files_total = self

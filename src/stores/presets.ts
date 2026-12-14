@@ -27,6 +27,7 @@ export const usePresetsStore = defineStore("presets", {
           preset.splitMb === prefs.splitMb &&
           preset.encryptHeader === prefs.encryptHeader &&
           preset.excludeMac === prefs.excludeMac &&
+          preset.keepXattrs === prefs.keepXattrs &&
           preset.verify === prefs.verify &&
           preset.symlinks === prefs.symlinks
         );
@@ -54,6 +55,7 @@ export const usePresetsStore = defineStore("presets", {
         splitMb: preset.splitMb,
         encryptHeader: preset.encryptHeader,
         excludeMac: preset.excludeMac,
+        keepXattrs: preset.keepXattrs,
         verify: preset.verify,
         symlinks: preset.symlinks as SymlinkPolicy,
       });
@@ -71,6 +73,7 @@ export const usePresetsStore = defineStore("presets", {
         splitMb: prefs.splitMb,
         encryptHeader: prefs.encryptHeader,
         excludeMac: prefs.excludeMac,
+        keepXattrs: prefs.keepXattrs,
         verify: prefs.verify,
         symlinks: prefs.symlinks,
       };

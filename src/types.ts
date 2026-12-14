@@ -117,6 +117,8 @@ export interface Preset {
   splitMb: number;
   encryptHeader: boolean;
   excludeMac: boolean;
+  /** 把 Finder 标签 / 扩展属性一起打进包（只有 zip、tar 家族有存放位置） */
+  keepXattrs: boolean;
   verify: boolean;
   symlinks: "skip" | "store" | "follow" | string;
 }

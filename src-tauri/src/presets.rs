@@ -21,6 +21,10 @@ pub struct Preset {
     pub split_mb: u32,
     pub encrypt_header: bool,
     pub exclude_mac: bool,
+    /// 把 Finder 标签 / 扩展属性一起打进包（zip、tar 有位置，7z、RAR 没有）。
+    /// 老文件里没有这条，缺省按「保留」算，和全局偏好默认值一致。
+    #[serde(default = "keep_true")]
+    pub keep_xattrs: bool,
     pub verify: bool,
     pub symlinks: String,
 }
@@ -52,9 +56,14 @@ impl Preset {
             && self.split_mb == other.split_mb
             && self.encrypt_header == other.encrypt_header
             && self.exclude_mac == other.exclude_mac
+            && self.keep_xattrs == other.keep_xattrs
             && self.verify == other.verify
             && self.symlinks == other.symlinks
     }
+}
+
+fn keep_true() -> bool {
+    true
 }
 
 /// 预设列表的进程内缓存：列表页读得很频繁，每次去解析文件没必要。
@@ -137,4 +146,44 @@ pub fn delete(app: &AppHandle, id: &str) -> Result<Vec<Preset>, String> {
     list.retain(|p| p.id != id);
     write(app, &list)?;
     Ok(list)
+}
+#[cfg(test)]
+mod tests {
+    use super::Preset;
+
+    /// 老 `presets.json`（P28 之前写的）里没有 `keepXattrs`，读进来必须是「保留」，
+    /// 不能因为缺字段就静默变成「不保留」——那会让用户以为开关失灵。
+    #[test]
+    fn legacy_preset_without_keep_xattrs_defaults_to_true() {
+        let legacy = r#"{
+            "id": "p1",
+            "name": "Old",
+            "format": "zip",
+            "level": 2,
+            "solid": false,
+            "splitMb": 0,
+            "encryptHeader": false,
+            "excludeMac": true,
+            "verify": false,
+            "symlinks": "skip"
+        }"#;
+        let preset: Preset = serde_json::from_str(legacy).unwrap();
+        assert!(preset.keep_xattrs);
+    }
+
+    #[test]
+    fn keep_xattrs_participates_in_dedup() {
+        let base = Preset {
+            id: "a".into(),
+            name: "a".into(),
+            format: "zip".into(),
+            keep_xattrs: true,
+            ..Preset::default()
+        };
+        let other = Preset {
+            keep_xattrs: false,
+            ..base.clone()
+        };
+        assert!(!base.same_as(&other));
+    }
 }

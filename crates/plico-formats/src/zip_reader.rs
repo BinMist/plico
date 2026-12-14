@@ -69,6 +69,11 @@ impl ZipReader {
         if self.info.encrypted && options.password.is_none() {
             return Err(PlicoError::PasswordRequired);
         }
+        // 进来就已经被取消（用户点了「取消」才轮到这条任务）就连目录都别建：
+        // 否则规划阶段建出的空目录会留下来，看上去像是解了一半
+        if should_cancel() {
+            return Err(PlicoError::Cancelled);
+        }
 
         let mut report = ExtractReport::default();
         // 目录的 mtime 会被写文件这个动作刷新，只能等全部写完再倒序回填
@@ -88,6 +93,9 @@ impl ZipReader {
         let mut jobs: Vec<Job> = Vec::new();
         let mut planned: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
         for (idx, entry) in self.entries.iter().enumerate() {
+            if should_cancel() {
+                return Err(PlicoError::Cancelled);
+            }
             let normalized = &entry.path;
             if normalized.is_empty() || !options.accepts(normalized) {
                 continue;

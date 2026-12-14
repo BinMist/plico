@@ -1290,3 +1290,37 @@ AppleDouble 里两个反直觉的点，写错就白忙：
 - **每个文件都可能带一条 sidecar**：APFS 上新建文件自带 `com.apple.provenance`，所以 `__MACOSX` 下的记录数量与文件数相当。ditto 也是这样，暂时不做裁剪（裁掉会丢 Gatekeeper 的来源信息）。
 - **资源叉只读不写**：id=2 记录我们只写空条目，真的资源叉（老 PSD、剪贴板替身）不会被打包。
 - 上次磁盘写满的老问题又撞了两次：删掉 `target/release`、`target/debug/incremental` 才腾出空间重建，这两处都是可再生的构建产物。
+
+## P29・收口四处语义缺口（2026-12-14）
+
+结论先行：上一轮盘出来的四个「看得见但不致命」的问题一起收了——RAR 不再从格式菜单里消失、预设开始携带「保留元数据」、设置里的元数据开关会如实说明当前格式用不用得上、7zz 这条兜底路径的进度条终于显示正在压哪个文件。顺手修掉了一条会随机变红的解压取消测试。
+
+### 改了什么
+
+| 位置 | 改动 |
+| --- | --- |
+| `src/components/KekaWindow.vue` | RAR 常驻格式菜单；没装 `rar` 时压暗 + 挂「需安装」小字，点它或套用存了 RAR 的预设都跳到 rarlab 下载页，不会把偏好改成写不出来的格式 |
+| `src-tauri/src/presets.rs` | `Preset.keep_xattrs`，字段级 `#[serde(default = "keep_true")]`：老 `presets.json` 缺这条时按「保留」读，不会被静默改成不保留 |
+| `src/{types.ts,stores/presets.ts}` | 预设镜像同步带 `keepXattrs`；判重、应用、新建三处都算进这一项 |
+| `src/components/KekaWindow.vue` | 预设摘要只在「不留元数据」时追加一截标签，默认值不占位 |
+| `src/components/SettingsDialog.vue` | 当前默认格式是 7z / RAR / 单流时，开关那行压暗并追加一句「当前默认格式没有存放位置」；开关本身仍可改（它影响的是 zip、tar） |
+| `crates/plico-formats/src/sevenzip_cli.rs` | `parse_percent` → `parse_progress`，从 `  5% 12 - name` / `  0% 1 + dir` 里取名字，填进 `Progress.current`；新增 4 条单测 |
+| `crates/plico-formats/src/{zip_reader,tar_reader}.rs` | 任务进来就已被取消时立刻返回 `Cancelled`，不建目录、不落字节；zip 的规划循环里也逐条查一次取消 |
+
+### 为什么这么改
+
+- **RAR 以前是「藏起来」**：菜单里干脆不列 RAR，用户只会以为「这软件不支持 RAR」，实际上是本机缺 `rar`。灰显 + 一句安装办法比藏起来诚实，也比弹错误框轻。
+- **预设不带 `keepXattrs` 是 P28 的尾巴**：P28 只把开关加到了全局偏好，用预设压缩时这一项被预设覆盖不到，等于预设管不着元数据。
+- **取消测试会随机红**：`cancel_leaves_no_partial_files` 传的是「立刻取消」，但以前取消只在工作线程里检查，小文件有可能在线程收到停止信号前就整条落地，`walk()` 一看到文件就失败。补上入口处的早退后，取消语义变成「没开始就什么都没写」，测试从概率通过变成确定通过。
+- **7zz 的进度以前只有百分比**：`-bsp1` 的输出里本来就带文件名，只是被扔掉了；补上后与自研 writer 那条路径的进度体验一致。
+
+### 验证
+
+- `cargo test --workspace` 全绿（`sevenzip_cli` 新增 4 条进度解析单测；`src-tauri/src/presets.rs` 新增 2 条：老 `presets.json` 缺 `keepXattrs` 读成「保留」、`keepXattrs` 参与预设判重；`cancel_leaves_no_partial_files` 连跑多次稳定）。
+- `npx vue-tsc --noEmit` 无错。
+- 构建、安装、后台启动审查；格式菜单里 RAR 显示为灰项并带「需安装」，设置面板在 7z 下多出黄色提示行。
+
+### 已知边界
+
+- 灰显的 RAR 仍可点，点了是「去下载」而不是「禁止」；装好 `rar` 不用重启，但要重开一次设置/菜单才会重新探测（`rar_available` 在窗口挂载时问一次）。
+- 资源叉依旧只写空的 id=2 记录，真资源叉还没打包。

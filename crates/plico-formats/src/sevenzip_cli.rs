@@ -171,13 +171,13 @@ pub fn write_with_7zz(
         // 7zz 的进度用 \r 刷新，按 \r 和 \n 切出完整行
         while let Some(pos) = pending.iter().position(|byte| *byte == b'\r' || *byte == b'\n') {
             let line: Vec<u8> = pending.drain(..=pos).collect();
-            if let Some(pct) = parse_percent(&line) {
+            if let Some((pct, current)) = parse_progress(&line) {
                 on_progress(Progress {
                     files_done: pct as usize,
                     files_total: 100,
                     bytes_done: pct,
                     bytes_total: 100,
-                    current: String::new(),
+                    current,
                 });
             }
         }
@@ -234,18 +234,25 @@ pub fn write_with_7zz(
     Ok(report)
 }
 
-/// 进度行形如 `  5% 12 - name`，取百分数。
-fn parse_percent(line: &[u8]) -> Option<u64> {
+/// 进度行形如 `  5% 12 - name` 或 ` 45% 7 + dir/`，拆出百分数与当前路径。
+///
+/// `-` 后是正在写进去的名字（`+` 是正在扫描的名字）；名字可能被 7zz 自身截断成
+/// `...`，也可能因为空格而带前后空白，这里统一裁掉。取不到名字就留空，
+/// 界面上退回「只显示百分比」的老样子。
+fn parse_progress(line: &[u8]) -> Option<(u64, String)> {
     let text = String::from_utf8_lossy(line);
-    let digits: String = text
-        .trim_start()
-        .chars()
-        .take_while(|ch| ch.is_ascii_digit())
-        .collect();
-    if digits.is_empty() || !text.contains('%') {
+    let trimmed = text.trim_start();
+    let digits: String = trimmed.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+    if digits.is_empty() || !trimmed.contains('%') {
         return None;
     }
-    digits.parse().ok()
+    let pct = digits.parse::<u64>().ok()?;
+    let current = trimmed
+        .split_once(" - ")
+        .or_else(|| trimmed.split_once(" + "))
+        .map(|(_, name)| name.trim().to_string())
+        .unwrap_or_default();
+    Some((pct, current))
 }
 
 /// 决定 7zz 的工作目录和要传的参数名。
@@ -337,4 +344,37 @@ fn measure(sources: &[PathBuf], exclude_mac: bool) -> Result<(usize, u64)> {
 
 pub(crate) fn is_mac_junk(name: &str) -> bool {
     name == ".DS_Store" || name == "__MACOSX" || name.starts_with("._")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_progress;
+
+    #[test]
+    fn percent_line_carries_current_name() {
+        // 真机 `7zz a -bsp1` 的样子：前面补空格，名字在 ` - ` 之后
+        let (pct, current) = parse_progress(b" 12% 3 - dir/sub/file.txt\r").unwrap();
+        assert_eq!(pct, 12);
+        assert_eq!(current, "dir/sub/file.txt");
+    }
+
+    #[test]
+    fn scan_line_uses_plus_separator() {
+        let (pct, current) = parse_progress(b"  0% 1 + photos\r").unwrap();
+        assert_eq!(pct, 0);
+        assert_eq!(current, "photos");
+    }
+
+    #[test]
+    fn line_without_name_still_yields_percent() {
+        let (pct, current) = parse_progress(b"  7% 2\r").unwrap();
+        assert_eq!(pct, 7);
+        assert!(current.is_empty());
+    }
+
+    #[test]
+    fn non_progress_line_is_ignored() {
+        assert!(parse_progress(b"7-Zip (z) 23.01 (arm64)\r").is_none());
+        assert!(parse_progress(b"\r").is_none());
+    }
 }

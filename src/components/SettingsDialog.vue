@@ -97,6 +97,14 @@ function setLevel(value: string) {
   void prefs.patch({ level: Number(value) });
 }
 
+/**
+ * 扩展属性只有 zip 与 tar 家族有地方放（`__MACOSX/._*` 与 pax 头）。
+ * 7z / RAR / 单流压缩都没有，开关在这里照样能改（改的是全局偏好），
+ * 但要如实说明「当前默认格式下不会写入」，免得以为开关失效。
+ */
+const XATTR_FORMATS = ["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst"];
+const xattrSupported = computed(() => XATTR_FORMATS.includes(prefs.defaultFormat));
+
 function setSplit(value: string) {
   const mb = Number(value);
   void prefs.patch({ splitMb: Number.isFinite(mb) ? Math.max(0, Math.min(10240, Math.round(mb))) : 0 });
@@ -409,7 +417,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
           />
         </label>
 
-        <label class="pref-row">
+        <label class="pref-row" :class="{ 'pref-row-muted': !xattrSupported }">
           <span class="pref-label">{{ t("settings.keepXattrs") }}</span>
           <input
             class="check"
@@ -419,6 +427,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
           />
         </label>
         <p class="col-tip pref-hint">{{ t("settings.keepXattrs.tip") }}</p>
+        <p v-if="!xattrSupported" class="col-tip pref-hint pref-warn">{{ t("settings.keepXattrs.off") }}</p>
 
         <label class="pref-row">
           <span class="pref-label">{{ t("settings.verify") }}</span>
@@ -682,7 +691,12 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   color: rgb(var(--ink-rgb) / 0.34);
 
   &.error { color: #e07b6a; }
+  /* 当前格式用不上这一项：比普通提示亮一点，但不抢眼 */
+  &.pref-warn { margin-top: -4px; color: #d09246; }
 }
+
+/* 当前格式不放 xattr 时，整行的字压暗一档，和上面那条黄字一起说明情况 */
+.pref-row-muted .pref-label { color: rgb(var(--ink-rgb) / 0.5); }
 
 .link {
   padding: 0;

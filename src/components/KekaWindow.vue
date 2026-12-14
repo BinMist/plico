@@ -8,7 +8,7 @@
  */
 import { computed, nextTick, onMounted, ref } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
-import { openBrowse, pickArchive, pickFiles, rarAvailable } from "../api";
+import { openBrowse, openExternalUrl, pickArchive, pickFiles, rarAvailable } from "../api";
 import { usePrefsStore } from "../stores/prefs";
 import { useTasksStore } from "../stores/tasks";
 import { usePresetsStore } from "../stores/presets";
@@ -66,11 +66,18 @@ function presetSummary(preset: Preset): string {
   if (preset.solid) bits.push(t("keka.preset.solid"));
   if (preset.splitMb > 0) bits.push(t("keka.preset.split", { mb: preset.splitMb }));
   if (preset.encryptHeader) bits.push(t("keka.preset.header"));
+  // 保留元数据是默认值，只有「不留」才值得写出来
+  if (!preset.keepXattrs) bits.push(t("keka.preset.noXattrs"));
   return bits.join(" · ");
 }
 
 async function applyPreset(preset: Preset) {
   formatOpen.value = false;
+  // 预设里存了 RAR、但这台机器没装 `rar`：别把偏好改成写不出来的格式
+  if (preset.format === "rar" && !rarReady.value) {
+    await rarGuide();
+    return;
+  }
   await presets.apply(preset);
 }
 
@@ -97,19 +104,30 @@ async function removePreset(preset: Preset) {
   await presets.remove(preset.id);
 }
 
-// rar 要系统里装了 RARLAB 的 `rar` 才写得出来，没装就不摆这个选项
+// rar 要系统里装了 RARLAB 的 `rar` 才写得出来。没装也不藏起来——
+// 藏了用户只会觉得「怎么没有 RAR」，所以做成灰显 + 一句怎么装。
 const rarReady = ref(false);
-const FORMATS = computed(() =>
-  (
-    ["7z", "zip", "rar", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "lzma", "lz", "br", "lz4"] as const
-  ).filter(
-    (format) => format !== "rar" || rarReady.value,
-  ),
-);
+const FORMATS = [
+  "7z", "zip", "rar", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "lzma", "lz", "br", "lz4",
+] as const;
+
+function formatUsable(format: string): boolean {
+  return format !== "rar" || rarReady.value;
+}
+
+/** 点灰着的 RAR（或套用存了 RAR 的预设）时，把安装办法摆出来 */
+async function rarGuide() {
+  formatOpen.value = false;
+  await openExternalUrl("https://www.rarlab.com/download.htm");
+}
 
 const currentFormat = computed(() => prefs.defaultFormat || "zip");
 
 async function chooseFormat(format: string) {
+  if (!formatUsable(format)) {
+    await rarGuide();
+    return;
+  }
   formatOpen.value = false;
   await prefs.patch({ defaultFormat: format });
 }
@@ -262,11 +280,16 @@ function onTaskClick(task: Task) {
           :key="format"
           type="button"
           class="format-item"
-          :class="{ on: format === currentFormat }"
+          :class="{ on: format === currentFormat, off: !formatUsable(format) }"
+          :aria-disabled="!formatUsable(format)"
+          :title="formatUsable(format) ? '' : t('keka.format.rarHint')"
           @click="chooseFormat(format)"
         >
           <span class="format-badge sm" :data-fmt="format">{{ formatLabel(format) }}</span>
-          <span>{{ formatLabel(format) }}</span>
+          <span class="format-name">
+            {{ formatLabel(format) }}
+            <span v-if="!formatUsable(format)" class="format-note">{{ t("keka.format.rarNeeded") }}</span>
+          </span>
           <span v-if="format === currentFormat" class="tick">✓</span>
         </button>
 
@@ -631,6 +654,13 @@ function onTaskClick(task: Task) {
 .format-item:hover { background: rgb(var(--ink-rgb) / 0.08); }
 .format-item.on { background: rgba(10, 132, 255, 0.22); }
 .format-item .tick { margin-left: auto; color: rgb(var(--ink-rgb) / 0.6); }
+
+/* 机器上写不了的格式（RAR 缺 `rar`）：压暗但仍可点，点了给安装办法 */
+.format-item.off { color: rgb(var(--ink-rgb) / 0.45); }
+.format-item.off .format-badge { opacity: 0.5; }
+.format-item.off:hover { background: rgb(var(--ink-rgb) / 0.06); }
+.format-note { margin-left: 6px; color: rgb(var(--ink-rgb) / 0.4); font-size: 10.5px; }
+.format-name { display: flex; align-items: baseline; gap: 2px; min-width: 0; }
 
 /* 预设区：菜单下半截，窄窗口里也要放得下两行文案 */
 .menu-sep {
