@@ -6,7 +6,7 @@
  * 拖进来什么就干什么：文件/文件夹 → 按当前格式压缩；压缩包 → 解到它旁边。
  * 右上角那颗格式按钮是唯一的常驻控件，其余都在设置里。
  */
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
 import { openBrowse, openExternalUrl, pickArchive, pickFiles, rarAvailable } from "../api";
 import { usePrefsStore } from "../stores/prefs";
@@ -140,6 +140,46 @@ async function pickCompress() {
 async function pickExtract() {
   const path = await pickArchive();
   if (path) await tasks.extract(path);
+}
+
+/**
+ * 进度条只在任务真正跑起来之后才出现。
+ *
+ * 小包/小文件夹几十毫秒就完事，若照着 running 直接画条，会先闪出一条 0% 的
+ * 空条再连同任务一起消失——Keka 那边没有这种闪动。这里用 260ms 的观察窗：
+ * 窗口内就跑完的任务，用户只会看到「完成」那一行。
+ */
+const BAR_DELAY_MS = 260;
+const now = ref(Date.now());
+let barTimer: number | null = null;
+
+function stopBarTimer() {
+  if (barTimer !== null) {
+    window.clearInterval(barTimer);
+    barTimer = null;
+  }
+}
+
+watch(
+  () => tasks.tasks.some((task) => task.status === "running"),
+  (running) => {
+    stopBarTimer();
+    if (!running) return;
+    now.value = Date.now();
+    barTimer = window.setInterval(() => {
+      now.value = Date.now();
+    }, 80);
+  },
+  { immediate: true },
+);
+
+onUnmounted(stopBarTimer);
+
+/** 跑够 260ms 才给条；暂停时条要留着，否则进度信息整块消失 */
+function showsBar(task: Task): boolean {
+  if (task.status === "paused") return true;
+  if (task.status !== "running") return false;
+  return now.value - task.startedAt >= BAR_DELAY_MS;
 }
 
 function percent(task: Task): number {
@@ -447,7 +487,7 @@ function onTaskClick(task: Task) {
             <span v-else-if="task.status === 'done'" class="task-check">✓</span>
           </div>
 
-          <div v-if="task.status === 'running' || task.status === 'paused'" class="task-bar">
+          <div v-if="showsBar(task)" class="task-bar">
             <i :style="{ width: `${percent(task)}%` }" />
           </div>
 
@@ -623,9 +663,12 @@ function onTaskClick(task: Task) {
 .format-menu {
   position: absolute;
   top: 42px;
-  right: 10px;
+  /* 跟头部的 12px 内边距对齐：窄窗里菜单右缘与格式按钮同一条竖线 */
+  right: 12px;
   z-index: 20;
   width: 208px;
+  /* 窗口最窄 340pt，再窄也不会顶到左边 */
+  max-width: calc(100vw - 24px);
   max-height: calc(100vh - 56px);
   overflow-y: auto;
   padding: 5px;
@@ -638,7 +681,7 @@ function onTaskClick(task: Task) {
 .format-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   width: 100%;
   height: 26px;
   padding: 0 6px;
@@ -660,7 +703,18 @@ function onTaskClick(task: Task) {
 .format-item.off .format-badge { opacity: 0.5; }
 .format-item.off:hover { background: rgb(var(--ink-rgb) / 0.06); }
 .format-note { margin-left: 6px; color: rgb(var(--ink-rgb) / 0.4); font-size: 10.5px; }
-.format-name { display: flex; align-items: baseline; gap: 2px; min-width: 0; }
+.format-name {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  min-width: 0;
+  /* 窄窗里格式名 + 「需要 rar」必须留在一行，超了用省略号，不能把行高顶开 */
+  flex: 1 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.format-name > span { overflow: hidden; text-overflow: ellipsis; }
 
 /* 预设区：菜单下半截，窄窗口里也要放得下两行文案 */
 .menu-sep {

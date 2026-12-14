@@ -370,6 +370,8 @@ fn create_many(paths: &[PathBuf], format: &str) -> Result<PathBuf, String> {
         split: None,
         exclude_mac: true,
         delete_source: false,
+        threads: None,
+        exclude: Vec::new(),
         each: false,
         verify: false,
     };

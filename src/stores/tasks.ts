@@ -317,6 +317,8 @@ export const useTasksStore = defineStore("tasks", {
             // 文件名加密只在 7z 且真的设了密码时才有意义
             headerEncryption: prefs.encryptHeader && format === "7z",
             symlinks: prefs.symlinks,
+            threads: prefs.threads > 0 ? prefs.threads : undefined,
+            exclude: prefs.excludePatterns,
           }),
       );
     },

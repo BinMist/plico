@@ -43,6 +43,10 @@ export interface Prefs {
   splitMb: number;
   /** 同时跑的任务数上限（1–4），超出的排队 */
   concurrency: number;
+  /** 压缩线程数上限，0 = 交给引擎（7z 吃满核数） */
+  threads: number;
+  /** 压缩时排除的规则，`*` / `?` 通配；写目录名按路径段匹配 */
+  excludePatterns: string[];
   /** 压缩密码是否记在钥匙串里（明文不写进 prefs.json） */
   rememberPassword: boolean;
   /** 首启引导卡看过了就不再出现 */
@@ -69,6 +73,8 @@ export const DEFAULT_PREFS: Prefs = {
   symlinks: "skip",
   splitMb: 0,
   concurrency: 2,
+  threads: 0,
+  excludePatterns: [],
   rememberPassword: false,
   onboarded: false,
 };
@@ -125,6 +131,8 @@ export const usePrefsStore = defineStore("prefs", {
         tempKeepDays: this.tempKeepDays,
         showPathHint: this.showPathHint,
         level: this.level,
+        threads: this.threads,
+        excludePatterns: this.excludePatterns,
         solid: this.solid,
         encryptHeader: this.encryptHeader,
         symlinks: this.symlinks,

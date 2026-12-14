@@ -88,7 +88,7 @@ pub fn write_with_7zz(
     let password = options.password.as_deref().filter(|value| !value.is_empty());
 
     let (cwd, names) = work_dir_and_names(sources)?;
-    let (files, bytes) = measure(sources, options.exclude_mac)?;
+    let (files, bytes, skipped) = measure(sources, options.exclude_mac, &options.exclude)?;
 
     let archive = resolve_output_path(archive);
     // 7zz 是在 `current_dir(&cwd)` 里跑的，相对路径会被解析到源目录里——
@@ -113,6 +113,17 @@ pub fn write_with_7zz(
         .arg(if options.solid { "-ms=on" } else { "-ms=off" });
     if options.symlinks == SymlinkPolicy::Store {
         command.arg("-snl");
+    }
+    // 线程数：给了才传，否则让 7zz 自己按核数决定
+    if let Some(threads) = options.threads.filter(|n| *n > 0) {
+        command.arg(format!("-mmt={threads}"));
+    }
+    // 自定义排除：`-xr!` 是递归匹配，子目录里同名文件也一起排除
+    for pattern in &options.exclude {
+        let pattern = pattern.trim();
+        if !pattern.is_empty() {
+            command.arg(format!("-xr!{pattern}"));
+        }
     }
     // 内置 writer 会跳过 .DS_Store / ._* / __MACOSX，7zz 不主动跳，得显式排除，
     // 否则「默认跳过 Mac 元数据」这个偏好只在兜底路径生效
@@ -225,6 +236,7 @@ pub fn write_with_7zz(
     let report = CreateReport {
         files,
         bytes,
+        skipped,
         dest: archive.clone(),
         outputs: vec![archive.clone()],
         ..CreateReport::default()
@@ -319,27 +331,48 @@ fn collect_symlinks(cwd: &Path, names: &[String]) -> Result<Vec<String>> {
 }
 
 /// 统计文件数与原始字节数：交给 7zz 之前先给 UI 一个确定的总量。
-fn measure(sources: &[PathBuf], exclude_mac: bool) -> Result<(usize, u64)> {
+///
+/// 7zz 自己会递归，这里的排除只影响统计口径；真正不写进包靠的是 `-xr!` 参数，
+/// 两边的匹配规则都来自 [`crate::create::is_excluded`]。
+fn measure(
+    sources: &[PathBuf],
+    exclude_mac: bool,
+    exclude: &[String],
+) -> Result<(usize, u64, usize)> {
     let mut files = 0usize;
     let mut bytes = 0u64;
-    let mut stack: Vec<PathBuf> = sources.to_vec();
-    while let Some(path) = stack.pop() {
+    let mut skipped = 0usize;
+    let mut stack: Vec<(PathBuf, String)> = Vec::new();
+    for source in sources {
+        let root_name = source
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
+        stack.push((source.clone(), root_name));
+    }
+    while let Some((path, rel)) = stack.pop() {
         let meta = fs::symlink_metadata(&path)?;
         if meta.is_dir() {
             for entry in fs::read_dir(&path)? {
                 let entry = entry?;
                 let name = entry.file_name();
-                if exclude_mac && is_mac_junk(&name.to_string_lossy()) {
+                let name = name.to_string_lossy();
+                if exclude_mac && is_mac_junk(&name) {
                     continue;
                 }
-                stack.push(entry.path());
+                let child_rel = format!("{rel}/{name}");
+                if crate::create::is_excluded(&child_rel, exclude) {
+                    skipped += 1;
+                    continue;
+                }
+                stack.push((entry.path(), child_rel));
             }
         } else if meta.is_file() {
             files += 1;
             bytes += meta.len();
         }
     }
-    Ok((files, bytes))
+    Ok((files, bytes, skipped))
 }
 
 pub(crate) fn is_mac_junk(name: &str) -> bool {

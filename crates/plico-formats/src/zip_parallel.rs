@@ -160,6 +160,7 @@ pub fn write_parallel(
     archive: &Path,
     entries: &[EntrySpec],
     level: u32,
+    threads: Option<u32>,
     password: Option<&str>,
     files_total: usize,
     bytes_total: u64,
@@ -167,11 +168,15 @@ pub fn write_parallel(
     on_progress: &mut dyn FnMut(Progress),
     should_cancel: &dyn Fn() -> bool,
 ) -> Result<CreateReport> {
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .min(8)
-        .max(1);
+    // 用户指定了就按他的来（上限 64，够用了）；没指定按核数，最多 8 个
+    let threads = match threads {
+        Some(n) if n > 0 => (n as usize).min(64),
+        _ => std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(8)
+            .max(1),
+    };
 
     let cancel = Arc::new(AtomicBool::new(false));
     let bytes_done = Arc::new(AtomicU64::new(0));

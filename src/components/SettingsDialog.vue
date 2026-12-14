@@ -115,6 +115,21 @@ function setConcurrency(value: string) {
   void prefs.patch({ concurrency: Number.isFinite(n) ? Math.max(1, Math.min(4, Math.round(n))) : 1 });
 }
 
+/** 线程数：0 = 自动（7z 会吃满核数），上限 64 */
+function setThreads(value: string) {
+  const n = Number.parseInt(value, 10);
+  void prefs.patch({ threads: Number.isFinite(n) ? Math.max(0, Math.min(64, n)) : 0 });
+}
+
+/** 排除规则：逗号、分号、换行都算分隔符，顺手去空 */
+function setExclude(value: string) {
+  const list = value
+    .split(/[,;\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  void prefs.patch({ excludePatterns: list });
+}
+
 function setSymlinks(value: string) {
   void prefs.patch({ symlinks: value as SymlinkPolicy });
 }
@@ -332,6 +347,35 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
           </select>
         </div>
         <p class="col-tip pref-hint">{{ t("settings.concurrency.tip") }}</p>
+
+        <div class="pref-row">
+          <span class="pref-label">{{ t("settings.threads") }}</span>
+          <span class="num-wrap">
+            <input
+              class="num"
+              type="number"
+              min="0"
+              max="64"
+              step="1"
+              :value="prefs.threads"
+              @change="setThreads(($event.target as HTMLInputElement).value)"
+            />
+            <span class="unit">{{ prefs.threads === 0 ? t("settings.threads.auto") : "" }}</span>
+          </span>
+        </div>
+        <p class="col-tip pref-hint">{{ t("settings.threads.tip") }}</p>
+
+        <div class="pref-row">
+          <span class="pref-label">{{ t("settings.exclude") }}</span>
+          <input
+            class="text"
+            type="text"
+            :value="prefs.excludePatterns.join(', ')"
+            :placeholder="t('settings.exclude.ph')"
+            @change="setExclude(($event.target as HTMLInputElement).value)"
+          />
+        </div>
+        <p class="col-tip pref-hint">{{ t("settings.exclude.tip") }}</p>
 
         <label class="pref-row">
           <span class="pref-label">{{ t("settings.solid") }}</span>

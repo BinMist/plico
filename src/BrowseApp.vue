@@ -37,6 +37,21 @@ const propsOpen = ref(false);
 const technical = ref<Technical | null>(null);
 const propsLoading = ref(false);
 
+/** 「块大小」只显示最大一块，全部块放在 tooltip 里 */
+const blockSizesTip = computed(() => {
+  const sizes = technical.value?.blockSizes ?? [];
+  if (sizes.length <= 1) return "";
+  return sizes.map((size) => humanSize(size)).join(" / ");
+});
+
+/** CRC 覆盖：12/12 条；没有 CRC 的格式（如 tar）直接给破折号 */
+const crcCoverage = computed(() => {
+  const item = technical.value;
+  if (!item || !item.entries) return "—";
+  if (!item.crcEntries) return "—";
+  return t("browse.props.crcN", { done: item.crcEntries, total: item.entries });
+});
+
 async function toggleProps() {
   propsOpen.value = !propsOpen.value;
   if (!propsOpen.value || technical.value || propsLoading.value) return;
@@ -798,6 +813,10 @@ const header = computed(() => {
         <span class="v">{{ technical?.method || technical?.entryMethod || "…" }}</span>
       </div>
       <div class="prop">
+        <span class="k">{{ t("browse.props.dictionary") }}</span>
+        <span class="v">{{ technical?.dictionary ? humanSize(technical.dictionary) : "—" }}</span>
+      </div>
+      <div class="prop">
         <span class="k">{{ t("browse.props.solid") }}</span>
         <span class="v">
           {{ technical?.solid === null || technical?.solid === undefined ? "—" : technical.solid ? t("browse.props.yes") : t("browse.props.no") }}
@@ -808,8 +827,16 @@ const header = computed(() => {
         <span class="v">{{ technical?.blocks ?? "—" }}</span>
       </div>
       <div class="prop">
+        <span class="k">{{ t("browse.props.blockSize") }}</span>
+        <span class="v" :title="blockSizesTip">{{ technical?.blockSize ? humanSize(technical.blockSize) : "—" }}</span>
+      </div>
+      <div class="prop">
         <span class="k">{{ t("browse.props.disk") }}</span>
         <span class="v">{{ technical ? humanSize(technical.diskBytes) : "…" }}</span>
+      </div>
+      <div class="prop">
+        <span class="k">{{ t("browse.props.crcCoverage") }}</span>
+        <span class="v">{{ crcCoverage }}</span>
       </div>
       <div class="prop">
         <span class="k">{{ t("browse.props.crc") }}</span>

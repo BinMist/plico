@@ -209,6 +209,11 @@ pub struct CreateOptions {
     pub exclude_mac: bool,
     /// 归档写成功后删除源。不可恢复，由调用方负责二次确认。
     pub delete_source: bool,
+    /// 线程数上限。`None` 或 0 交给引擎自己决定（7z 默认吃满核数）
+    pub threads: Option<u32>,
+    /// 排除规则：`*` 任意多字符、`?` 单字符，按归档内相对路径与文件名两套口径匹配。
+    /// 7z 分支转成 `-xr!`，zip/tar 分支在收集阶段就跳过
+    pub exclude: Vec<String>,
     /// 每个源单独打一个包（`a.zip`、`b.zip`），而不是合成一个。
     pub each: bool,
     /// 写完后把产物本身解一遍做校验，不通过就报错并删掉产物。
@@ -229,6 +234,8 @@ impl Default for CreateOptions {
             exclude_mac: true,
             keep_xattrs: true,
             delete_source: false,
+            threads: None,
+            exclude: Vec::new(),
             each: false,
             verify: false,
         }
@@ -573,7 +580,11 @@ fn create_one(
         // rar 自己递归收目录，这里先按同样口径估一遍体积再问空间
         plico_core::space::ensure_space(
             archive.parent().unwrap_or_else(|| Path::new(".")),
-            plico_core::space::create_estimate(measure_bytes(sources, options.exclude_mac)),
+            plico_core::space::create_estimate(measure_bytes(
+                sources,
+                options.exclude_mac,
+                &options.exclude,
+            )),
         )?;
         let mut report =
             crate::rar_cli::write_with_rar(archive, sources, options, on_progress, should_cancel)?;
@@ -622,6 +633,7 @@ fn create_one(
             &mut candidates,
             &mut report.skipped,
             options.exclude_mac,
+            &options.exclude,
             options.symlinks,
             &mut visited,
             0,
@@ -898,6 +910,7 @@ fn write_zip(
             archive,
             &entries,
             options.level,
+            options.threads,
             password,
             files_total,
             bytes_total,
@@ -1325,6 +1338,54 @@ fn is_mac_junk(name: &str) -> bool {
     ) || name.starts_with("._")
 }
 
+/// 排除规则是否命中。`*` 匹配任意多字符、`?` 匹配单字符，其余按字面比。
+///
+/// 三种口径任意命中即排除：整条相对路径（`a/b/log.txt`）、文件名（`log.txt`）、
+/// 以及路径里的任意一段（`node_modules`）。用户写「某个目录名」时不用带 `*`。
+pub fn is_excluded(name: &str, patterns: &[String]) -> bool {
+    if patterns.is_empty() {
+        return false;
+    }
+    let base = name.rsplit('/').next().unwrap_or(name);
+    patterns.iter().any(|pattern| {
+        let pattern = pattern.trim();
+        if pattern.is_empty() {
+            return false;
+        }
+        glob_match(pattern, name)
+            || glob_match(pattern, base)
+            || name.split('/').any(|seg| glob_match(pattern, seg))
+    })
+}
+
+/// 极简通配：回溯版，模式串都很短，性能不是问题。
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut mark) = (None::<usize>, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(sp) = star {
+            pi = sp + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
 /// 跟随链接时的最大深度，挡住互相指向的链接链。
 const MAX_FOLLOW_DEPTH: usize = 64;
 
@@ -1334,6 +1395,7 @@ fn collect(
     out: &mut Vec<Candidate>,
     skipped: &mut usize,
     exclude_mac: bool,
+    exclude: &[String],
     symlinks: SymlinkPolicy,
     visited: &mut std::collections::HashSet<PathBuf>,
     depth: usize,
@@ -1395,12 +1457,18 @@ fn collect(
             if exclude_mac && is_mac_junk(&child_name) {
                 continue;
             }
+            let child_rel = format!("{name}/{child_name}");
+            if is_excluded(&child_rel, exclude) {
+                *skipped += 1;
+                continue;
+            }
             collect(
                 &child_path,
-                &format!("{name}/{child_name}"),
+                &child_rel,
                 out,
                 skipped,
                 exclude_mac,
+                exclude,
                 symlinks,
                 visited,
                 depth + 1,
@@ -1448,7 +1516,7 @@ fn size_of(path: &Path) -> u64 {
 /// 递归量一遍源有多大，只给空间预检用（rar 分支不建候选表，但同样要问空间）。
 ///
 /// 不跟随符号链接：链接按「几乎不占空间」算，估小了也不会误报空间不足。
-fn measure_bytes(sources: &[PathBuf], exclude_mac: bool) -> u64 {
+fn measure_bytes(sources: &[PathBuf], exclude_mac: bool, exclude: &[String]) -> u64 {
     let mut visited = std::collections::HashSet::new();
     let mut candidates = Vec::new();
     let mut skipped = 0usize;
@@ -1462,6 +1530,7 @@ fn measure_bytes(sources: &[PathBuf], exclude_mac: bool) -> u64 {
             &mut candidates,
             &mut skipped,
             exclude_mac,
+            exclude,
             SymlinkPolicy::Skip,
             &mut visited,
             0,

@@ -131,6 +131,8 @@ fn compress(params: &HashMap<String, String>, zh: bool) -> Result<String, String
         split: None,
         exclude_mac: true,
         delete_source: false,
+        threads: None,
+        exclude: Vec::new(),
         each: false,
         verify: true,
     };

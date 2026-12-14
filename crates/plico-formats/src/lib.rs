@@ -1,7 +1,7 @@
 //! 各格式的具体实现。一个格式一个文件，加新格式时按同样结构扩展。
 
 mod cli_list;
-mod create;
+pub mod create;
 mod iso_reader;
 pub mod rar_cli;
 mod rar_reader;
@@ -19,6 +19,7 @@ mod zip_time;
 
 pub use iso_reader::IsoReader;
 pub use create::{create, resolve_output_path, CreateOptions, CreateReport, OutputFormat, SymlinkPolicy};
+
 pub use rar_reader::RarReader;
 pub use sevenzip_cli::find_7zz;
 pub use sevenz_reader::SevenZReader;

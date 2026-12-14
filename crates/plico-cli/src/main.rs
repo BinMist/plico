@@ -98,6 +98,12 @@ enum Command {
         /// 符号链接：skip 跳过（默认）/ store 保留链接（仅 7z 与 rar）/ follow 跟随目标
         #[arg(long, value_name = "POLICY", default_value = "skip")]
         symlinks: String,
+        /// 压缩线程数上限，0 交给引擎（7z 吃满核数）
+        #[arg(long, default_value_t = 0)]
+        threads: u32,
+        /// 排除规则，可重复：`--exclude '*.log' --exclude node_modules`
+        #[arg(long = "exclude", value_name = "PATTERN")]
+        exclude: Vec<String>,
     },
     /// 单文件压缩，直接产出 .gz / .bz2 / .xz / .zst
     #[command(alias = "c")]
@@ -347,6 +353,8 @@ fn run(cli: Cli) -> plico_core::Result<ExitCode> {
             solid,
             encrypt_header,
             symlinks,
+            threads,
+            exclude,
         } => {
             use plico_formats::{CreateOptions, OutputFormat, SymlinkPolicy};
 
@@ -397,6 +405,8 @@ fn run(cli: Cli) -> plico_core::Result<ExitCode> {
                 solid,
                 header_encryption: encrypt_header,
                 symlinks,
+                threads: (threads > 0).then_some(threads),
+                exclude,
                 ..CreateOptions::default()
             };
             options.level = level.min(9);

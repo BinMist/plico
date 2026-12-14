@@ -84,8 +84,9 @@ fn cancel_leaves_no_partial_files() {
     let dir = temp_dir("cancel");
     let src = dir.join("src");
     fs::create_dir_all(&src).unwrap();
-    // 160 MB（只存储），保证解压要跑一阵子，中途一定能被取消
-    for index in 0..40 {
+    // 64 MB（只存储）就够跑一阵子：以前是 160 MB，碰上磁盘吃紧的机器会把盘写满，
+    // 取消压根没机会触发，测试反而挂在这里
+    for index in 0..16 {
         fs::write(src.join(format!("bulk{index:02}.bin")), vec![index as u8; 4 * 1024 * 1024]).unwrap();
     }
     let archive = zip_of(&dir, &[src.clone()], "bulk.zip", 0);
@@ -98,7 +99,7 @@ fn cancel_leaves_no_partial_files() {
         &archive,
         &ExtractOptions::new(&dest),
         &mut |_| {},
-        &move || start.elapsed() > std::time::Duration::from_millis(40),
+        &move || start.elapsed() > std::time::Duration::from_millis(12),
     );
 
     assert!(matches!(outcome, Err(PlicoError::Cancelled)), "应当取消：{outcome:?}");

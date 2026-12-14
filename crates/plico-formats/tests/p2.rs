@@ -204,6 +204,7 @@ fn creates_zip_tar_and_targz() {
             delete_source: false,
             each: false,
             verify: false,
+            ..CreateOptions::default()
         };
         let report = create(&archive, &[src.clone()], &options, &mut |_| {}, &|| false).unwrap();
         assert_eq!(report.files, 2, "{name} 文件数不对");
@@ -311,6 +312,7 @@ fn create_never_overwrites_existing_archive() {
         delete_source: false,
         each: false,
         verify: false,
+        ..CreateOptions::default()
     };
 
     let first = create(&dir.join("out.zip"), &[src.clone()], &options, &mut |_| {}, &|| false)
@@ -356,6 +358,7 @@ fn creates_7z_and_compressed_tars() {
             delete_source: false,
             each: false,
             verify: false,
+            ..CreateOptions::default()
         };
         let report = create(&archive, &[src.clone()], &options, &mut |_| {}, &|| false).unwrap();
         assert_eq!(report.files, 2, "{name} 文件数不对");
@@ -402,6 +405,7 @@ fn zip_password_roundtrip() {
         delete_source: false,
         each: false,
         verify: false,
+        ..CreateOptions::default()
     };
     create(&archive, &[src], &options, &mut |_| {}, &|| false).unwrap();
 
@@ -477,6 +481,7 @@ fn split_archive_is_readable_without_manual_join() {
         delete_source: false,
         each: false,
         verify: false,
+        ..CreateOptions::default()
     };
     let report = create(&archive, &[src], &options, &mut |_| {}, &|| false).unwrap();
 
@@ -514,6 +519,7 @@ fn zip_options() -> CreateOptions {
         delete_source: false,
         each: false,
         verify: false,
+        ..CreateOptions::default()
     }
 }
 
@@ -729,6 +735,7 @@ fn seven_zip_password_roundtrip() {
         delete_source: false,
         each: false,
         verify: false,
+        ..CreateOptions::default()
     };
     create(&archive, &[src], &options, &mut |_| {}, &|| false).unwrap();
 

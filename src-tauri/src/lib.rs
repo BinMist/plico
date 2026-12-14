@@ -1076,6 +1076,10 @@ fn create_archive(
     each: Option<bool>,
     // 写完回读校验
     verify: Option<bool>,
+    // 压缩线程数上限，None / 0 交给引擎决定
+    threads: Option<u32>,
+    // 自定义排除规则（`*` / `?` 通配，按路径与文件名两套口径匹配）
+    exclude: Option<Vec<String>>,
 ) -> Result<String, String> {
     let output_format = match format.as_str() {
         "zip" => plico_formats::OutputFormat::Zip,
@@ -1144,6 +1148,13 @@ fn create_archive(
             exclude_mac: exclude_mac.unwrap_or(true),
             keep_xattrs: keep_xattrs.unwrap_or(true),
             delete_source: delete_source.unwrap_or(false),
+            threads: threads.filter(|n| *n > 0),
+            exclude: exclude
+                .unwrap_or_default()
+                .into_iter()
+                .map(|item| item.trim().to_string())
+                .filter(|item| !item.is_empty())
+                .collect(),
             each: each.unwrap_or(false),
             verify: verify.unwrap_or(false),
         };

@@ -239,6 +239,10 @@ export interface CreateOptions {
   headerEncryption?: boolean;
   /** 符号链接：skip 跳过（默认）/ store 保留链接（仅 7z）/ follow 跟随目标 */
   symlinks?: "skip" | "store" | "follow";
+  /** 线程数上限，不传或 0 交给引擎（7z 吃满核数） */
+  threads?: number;
+  /** 排除规则，`*` / `?` 通配；写目录名会按路径段匹配 */
+  exclude?: string[];
 }
 
 export function createArchive(
@@ -263,6 +267,8 @@ export function createArchive(
     deleteSource: options.deleteSource,
     each: options.each,
     verify: options.verify,
+    threads: options.threads,
+    exclude: options.exclude,
   });
 }
 
@@ -310,6 +316,11 @@ export interface Technical {
   solid: boolean | null;
   blocks: number | null;
   headersSize: number | null;
+  dictionary: number | null;
+  blockSize: number | null;
+  blockSizes: number[];
+  crcEntries: number;
+  entries: number;
   volumes: number;
   diskBytes: number;
   firstCrc: string | null;

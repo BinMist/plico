@@ -47,6 +47,10 @@ pub struct Prefs {
     pub split_mb: u32,
     /// 同时进行的任务数上限（1–4）。超出的任务在界面里排队等前面跑完
     pub concurrency: u32,
+    /// 压缩线程数上限，0 表示交给引擎自己决定（7z 会吃满核数）
+    pub threads: u32,
+    /// 压缩时排除的规则：`*` 任意多字符、`?` 单字符；写成目录名会按路径段匹配
+    pub exclude_patterns: Vec<String>,
     /// 是否把压缩密码记在钥匙串里（明文不再写本文件）
     pub remember_password: bool,
     /// 首启引导卡是否已经看过（看过就不再出现）
@@ -78,6 +82,8 @@ impl Default for Prefs {
             symlinks: "skip".to_string(),
             split_mb: 0,
             concurrency: 2,
+            threads: 0,
+            exclude_patterns: Vec::new(),
             remember_password: false,
             onboarded: false,
             legacy_password: String::new(),
@@ -106,6 +112,15 @@ impl Prefs {
         ) {
             self.default_format = "zip".to_string();
         }
+        // 线程数留个上限：大于物理核数的意义不大，写坏了也别让它变成 0 以外的怪数
+        self.threads = self.threads.min(64);
+        // 排除规则顺手清干净：空串、只填空格的条目直接丢掉
+        self.exclude_patterns = self
+            .exclude_patterns
+            .into_iter()
+            .map(|item| item.trim().to_string())
+            .filter(|item| !item.is_empty())
+            .collect();
         // 上限 365 天，防止手写成天文数字把清理逻辑绕过去
         self.temp_keep_days = self.temp_keep_days.min(365);
         // 0–4 是「存储/快/正常/慢/极限」五档；旧版本存的是 0–9，按最近档位折回
