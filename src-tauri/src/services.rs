@@ -1,6 +1,6 @@
 //! Finder「服务」菜单接入。
 //!
-//! 右击文件 → 服务 → 「用 Plico 解压到此处」/「压缩为 zip」时，LaunchServices 会给
+//! 右击文件 → 服务 → 「用 Plico 解压到此处」/「用 Plico 压缩」时，LaunchServices 会给
 //! 本进程发 Apple Event，NSApplication 在响应链里找 `extractHere:userData:error:`
 //! 这类方法。Tauri 没有现成的挂载点，所以这里用 objc runtime 直接给 NSApplication
 //! 类补上两个方法——只作用于本进程，不改系统里的任何东西。
@@ -100,7 +100,7 @@ pub fn install(app: &AppHandle) {
         );
         let _ = class_addMethod(
             cls,
-            sel(c"createZip:userData:error:"),
+            sel(c"createArchive:userData:error:"),
             create_handler as *const c_void,
             types,
         );
@@ -146,7 +146,11 @@ fn dispatch(action: &'static str, pboard: *mut c_void) {
     let app = APP.get().cloned();
     std::thread::spawn(move || {
         let lang = APP.get().map(|app| crate::prefs::locale(app)).unwrap_or_else(|| "zh".to_string());
-        let result = run(action, &paths, &lang);
+        let format = APP
+            .get()
+            .map(|app| crate::prefs::default_format(app))
+            .unwrap_or_else(|| "zip".to_string());
+        let result = run_with(action, &paths, &lang, &format);
         if let Some(app) = app {
             let _ = app.emit("service://result", result);
             // 干完活闪一下 Dock，别抢焦点（用户明确要求后台跑）
@@ -191,29 +195,47 @@ unsafe fn pasteboard_paths(pboard: *mut c_void) -> Vec<PathBuf> {
     out
 }
 
-/// 干活的部分。抽成纯函数，方便测试里直接调。
+/// 干活的部分。抽成纯函数，方便测试里直接调。`zip` 是压缩格式的回退值。
 pub fn run(action: &str, paths: &[PathBuf], lang: &str) -> ServiceResult {
-    let mut ok = 0usize;
-    let mut failed: Vec<String> = Vec::new();
-    let mut targets: Vec<PathBuf> = Vec::new();
+    run_with(action, paths, lang, "zip")
+}
 
-    for path in paths {
-        let outcome = match action {
-            ACTION_CREATE => create_one(path).map(|dest| targets.push(dest)),
-            _ => extract_one(path).map(|dest| targets.push(dest)),
-        };
-        match outcome {
-            Ok(()) => ok += 1,
-            Err(reason) => failed.push(format!(
-                "{}{}{}",
-                label(path),
-                if lang == "zh" { "：" } else { ": " },
-                reason
-            )),
+/// `format` 只对压缩有意义，取偏好设置里的默认格式。
+pub fn run_with(action: &str, paths: &[PathBuf], lang: &str, format: &str) -> ServiceResult {
+    let mut failed: Vec<String> = Vec::new();
+    let mut ok = 0usize;
+
+    if action == ACTION_CREATE {
+        // Finder 的语义是一个包：选中的几项一起装进同一个归档
+        match create_many(paths, format) {
+            Ok(_) => ok = paths.len(),
+            Err(reason) => {
+                let who = if paths.len() == 1 {
+                    label(&paths[0])
+                } else {
+                    format!("{} 项", paths.len())
+                };
+                failed.push(format!(
+                    "{who}{}{reason}",
+                    if lang == "zh" { "：" } else { ": " }
+                ));
+            }
+        }
+    } else {
+        for path in paths {
+            match extract_one(path) {
+                Ok(_) => ok += 1,
+                Err(reason) => failed.push(format!(
+                    "{}{}{}",
+                    label(path),
+                    if lang == "zh" { "：" } else { ": " },
+                    reason
+                )),
+            }
         }
     }
 
-    let message = summarize(action, ok, &failed, lang);
+    let message = summarize(action, ok, &failed, lang, format);
     ServiceResult {
         action: action.to_string(),
         ok,
@@ -222,13 +244,13 @@ pub fn run(action: &str, paths: &[PathBuf], lang: &str) -> ServiceResult {
     }
 }
 
-fn summarize(action: &str, ok: usize, failed: &[String], lang: &str) -> String {
+fn summarize(action: &str, ok: usize, failed: &[String], lang: &str, format: &str) -> String {
     let zh = lang == "zh";
     let mut text = match (action, ok, zh) {
         (ACTION_CREATE, 0, true) => "压缩失败".to_string(),
         (ACTION_CREATE, 0, false) => "Compression failed".to_string(),
-        (ACTION_CREATE, n, true) => format!("已压缩 {n} 项为 zip"),
-        (ACTION_CREATE, n, false) => format!("Compressed {n} item(s) to zip"),
+        (ACTION_CREATE, n, true) => format!("已压缩 {n} 项为 {format}"),
+        (ACTION_CREATE, n, false) => format!("Compressed {n} item(s) to {format}"),
         (_, 0, true) => "解压失败".to_string(),
         (_, 0, false) => "Extraction failed".to_string(),
         (_, n, true) => format!("已解压 {n} 个归档"),
@@ -298,17 +320,46 @@ fn strip_archive_ext(stem: &str) -> String {
     stem.to_string()
 }
 
-/// 在源旁边生成 `<名字>.zip`；文件夹得到 `folder.zip`，文件得到 `a.txt.zip`（同 Finder）。
-fn create_one(path: &Path) -> Result<PathBuf, String> {
-    if !path.exists() {
-        return Err("文件已不存在".to_string());
+/// 把选中的几项装进同一个归档，放在它们共同的父目录里。
+///
+/// 包名对齐 Finder：单项 → 项目名；多项 → 共同父目录的名字。`gz` 这类单文件流
+/// 装不下多个条目，多选时退回 `zip`（引擎会自己拒绝，不如这里先说清楚）。
+fn create_many(paths: &[PathBuf], format: &str) -> Result<PathBuf, String> {
+    if paths.is_empty() {
+        return Err("没有选中任何文件".to_string());
     }
-    let parent = path.parent().unwrap_or_else(|| Path::new("/"));
-    let name = label(path);
-    let dest = parent.join(format!("{name}.zip"));
+    if let Some(missing) = paths.iter().find(|p| !p.exists()) {
+        return Err(format!("文件已不存在：{}", missing.display()));
+    }
+
+    let wanted = plico_formats::OutputFormat::parse(format).unwrap_or(plico_formats::OutputFormat::Zip);
+    let format = if paths.len() > 1 && wanted.is_single_stream() {
+        plico_formats::OutputFormat::Zip
+    } else {
+        wanted
+    };
+
+    let parent = common_parent(paths);
+    let base = if paths.len() == 1 {
+        label(&paths[0])
+    } else {
+        parent
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "归档".to_string())
+    };
+
+    let ext = format.extensions()[0];
+    let candidate = parent.join(format!("{base}.{ext}"));
+    let dest = if candidate.exists() {
+        plico_core::unique_path(&candidate)
+    } else {
+        candidate
+    };
 
     let options = plico_formats::CreateOptions {
-        format: plico_formats::OutputFormat::Zip,
+        format,
         level: 6,
         preserve_mode: true,
         solid: false,
@@ -322,9 +373,19 @@ fn create_one(path: &Path) -> Result<PathBuf, String> {
         verify: false,
     };
 
-    plico_formats::create(&dest, &[path.to_path_buf()], &options, &mut |_| {}, &|| false)
+    plico_formats::create(&dest, paths, &options, &mut |_| {}, &|| false)
         .map(|report| report.dest)
         .map_err(|err| err.to_string())
+}
+
+/// 选中的路径共同的父目录；跨目录选择时退回第一个的父目录（Finder 也是这样）。
+fn common_parent(paths: &[PathBuf]) -> PathBuf {
+    let first = paths[0].parent().unwrap_or_else(|| Path::new("/")).to_path_buf();
+    if paths.iter().all(|p| p.parent() == Some(first.as_path())) {
+        first
+    } else {
+        first
+    }
 }
 
 #[cfg(test)]
@@ -383,6 +444,24 @@ mod tests {
         assert_eq!(again.ok, 1);
         assert!(dir.join("docs (1).zip").exists());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compresses_multi_selection_into_one_archive() {
+        let dir = temp_dir("multi");
+        std::fs::write(dir.join("a.txt"), b"aaa").unwrap();
+        std::fs::write(dir.join("b.txt"), b"bbb").unwrap();
+
+        let paths = vec![dir.join("a.txt"), dir.join("b.txt")];
+        let result = run_with(ACTION_CREATE, &paths, "zh", "7z");
+        assert_eq!(result.ok, 2, "{}", result.message);
+        assert!(result.message.contains("7z"));
+        // 包名取共同父目录名，落在那个目录里（和 Finder / Keka 一致）
+        let dest = dir.join(format!("{}.7z", dir.file_name().unwrap().to_string_lossy()));
+        assert!(dest.exists(), "包应该在 {}", dest.display());
+
+        let _ = std::fs::remove_file(&dest);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

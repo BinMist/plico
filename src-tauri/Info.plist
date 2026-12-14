@@ -36,10 +36,10 @@
 			<key>NSMenuItem</key>
 			<dict>
 				<key>default</key>
-				<string>用 Plico 压缩为 zip</string>
+				<string>用 Plico 压缩</string>
 			</dict>
 			<key>NSMessage</key>
-			<string>createZip</string>
+			<string>createArchive</string>
 			<key>NSPortName</key>
 			<string>Plico</string>
 			<key>NSSendFileTypes</key>

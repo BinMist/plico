@@ -56,6 +56,29 @@ impl OutputFormat {
         }
     }
 
+    /// 从偏好设置里的字符串还原格式。GUI、Finder 服务、CLI 都走这一张表。
+    pub fn parse(name: &str) -> Option<OutputFormat> {
+        Some(match name {
+            "zip" => OutputFormat::Zip,
+            "7z" => OutputFormat::SevenZ,
+            "rar" => OutputFormat::Rar,
+            "tar" => OutputFormat::Tar,
+            "tar.gz" => OutputFormat::TarGz,
+            "tar.bz2" => OutputFormat::TarBz2,
+            "tar.xz" => OutputFormat::TarXz,
+            "tar.zst" => OutputFormat::TarZst,
+            "gz" => OutputFormat::Gz,
+            "bz2" => OutputFormat::Bz2,
+            "xz" => OutputFormat::Xz,
+            "zst" => OutputFormat::Zstd,
+            "lzma" => OutputFormat::Lzma,
+            "lz" | "lzip" => OutputFormat::Lzip,
+            "br" | "brotli" => OutputFormat::Brotli,
+            "lz4" => OutputFormat::Lz4,
+            _ => return None,
+        })
+    }
+
     /// 单文件流：产物里没有条目表，只容得下一个文件，也不支持分卷。
     pub fn is_single_stream(self) -> bool {
         matches!(

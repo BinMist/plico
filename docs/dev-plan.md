@@ -913,3 +913,46 @@ RAR 是专有格式，7-Zip 只有解压代码（unRAR 许可也明令不许拿�
 - 属性面板的「磁盘占用」直接取 7z 自报的物理大小，APFS 稀疏或克隆文件会与 Finder 显示的不完全一致。
 - 分卷数靠数同目录同基名的文件，卷被单独挪走后会少报。
 - 属性面板每次展开都跑一次 `7zz`（约 20 ms 起，大包随条目数涨），未做缓存；包里密码错误时面板留空，不额外弹窗。
+
+## P23 Finder 与 QuickLook（2026-12-14）
+
+按 `docs/plan-2026-12-14.md` 的 P23 落地。结论先行：**QuickLook 扩展能做，而且已经能用了**；Finder 服务补上「读偏好里的默认格式」与「多选合成一个包」，菜单标题不再写死 `zip`。
+
+### QuickLook：先验证，能做才投工时
+
+计划要求先做可行性验证，验证结论是**能**：
+
+| 卡点 | 现象 | 解法 |
+| --- | --- | --- |
+| entitlements 写不进去 | `swiftc -emit-library` / `clang -bundle` 产出的 MH_DYLIB、MH_BUNDLE 用 `codesign --entitlements` **静默丢弃**，`codesign -d --entitlements -` 全空 | 宿主可执行文件必须是 **MH_EXECUTE**：`clang -fobjc-arc -fmodules -framework Cocoa -framework Quartz -Wl,-e,_NSExtensionMain -Wl,-undefined,dynamic_lookup` |
+| 插件被拒 | `pkd` 报 `plug-ins must be sandboxed` | 上一步之后 entitlements 才写得进（`app-sandbox` + `files.user-selected.read-only`） |
+| 宿主位置 | `pkd` 报 `plug-ins outside containing apps must be protected by SIP` | 宿主 app 必须在 `/Applications`；`/tmp`、`~/Applications` 都被拒 |
+| 面板永远转圈 | `NSExtensionPrincipalClass` 写成 Swift 风格 `ZipQL.ZipPreview` | ObjC 里写裸类名 `PlicoPreview` |
+
+验证路径只能靠 GUI：本会话里 `qlmanage -p` 报 `4099` 连不上 UI Service，`qlmanage -t` 只问 thumbnail provider，不碰 preview extension——只有 Finder 里按空格才算数。
+
+**实现**：`crates/plico-ql`（`staticlib`，暴露 `plico_ql_list` / `plico_ql_free` 两个 C 函数，返回 `{format, entries, totalSize, encrypted, headerEncrypted, truncated, list[]}`，默认最多 400 条）+ `src-tauri/quicklook/Preview.m`（摘要行 + 两列条目表，「名称」600pt、「大小」右对齐 96pt、行高 21、交替行色、无网格线）+ `scripts/build-quicklook.sh`（编静态库 → 链 appex → 写 Info.plist/entitlements → 单独签 appex、整体重签 app → `lsregister`/`pluginkit`/`qlmanage -r`）。
+
+踩过的坑：Rust 侧 struct 忘了 `#[serde(rename_all = "camelCase")]`，ObjC 读 `totalSize` 拿到 `nil`，摘要行少了大小——加上后恢复正常。
+
+验过：`solid.7z` 空格显示「solid.7z — 7z · 2 个条目 · 12 B」与 `a.txt`/`b.txt` 两行；`nest.zip` 显示 5 条目，`sub/deep/c.txt` 路径完整。**没验**：加密头 7z、rar、tar.gz 的预览，只有逻辑上覆盖（同一份列表代码）。旧探针 `app.plico.qlprobe.preview` 会抢同类型，需 `pluginkit -e ignore -i` 禁掉。
+
+### Finder 服务：默认格式 + 一次一个包
+
+- **标题不再写死格式**：`NSServices` 的菜单标题由 `Info.plist` 静态决定，`LaunchServices` 不支持运行时按 `prefs.defaultFormat` 改，而计划里「压缩为 7z」那种写法没有直接实现路径。改成固定的「用 Plico 压缩」/「用 Plico 解压到此处」，实际格式读偏好，结果提示里点明（「已压缩 3 项为 7z」）。Keka 的菜单也是这个路子（`使用 Keka 压缩` / `使用 Keka 提取`）。
+- **多选合成一个包**：原实现是逐个文件各出一个包，与 Finder/Keka 语义不符。改成一次 `create` 装进同一个归档，包名对齐 Finder：单项取项目名，多项取共同父目录名，落在那个目录里；撞名走 `unique_path`。`gz` 这类单文件流装不下多条目，多选时回退 `zip`。
+- **格式表收敛**：新增 `OutputFormat::parse(&str)`，GUI/Finder 服务共用一张表，少一处漏项机会。
+- `dispatch` 里带上 `prefs::default_format`，服务方法从 `createZip:` 改名 `createArchive:`（`Info.plist` 的 `NSMessage` 同步改）。
+
+**注册表坑**：改完 `Info.plist` 后右键菜单仍显示旧标题。`pbs -dump_pboard` 里看到服务绑在 `/private/tmp/updtest/Plico.app`——一个早先更新测试留下的副本。删掉那份副本、`lsregister -u` 后重启 Plico，`pbs` 里的 `NSBundlePath` 才指到当前产物。
+
+真机验收（新包，后台启动）：Finder 里选中 `a.bin`/`b.bin`/`c.bin` → 服务 → 用 Plico 压缩 → 目录里只多出 **一个** `p9src.7z`（偏好 `defaultFormat = 7z`），`7zz l` 查到 3 个条目、各 400 kB。菜单里同时能看到 Keka 的三项，标题风格一致。
+
+测试：`services::tests` 4 例全绿（新增 `compresses_multi_selection_into_one_archive`：多选 + `7z` 格式只产出一个包）；`plico-ql` 2 例；全量 `cargo test --workspace` 与 `vue-tsc --noEmit` 绿。
+
+已知边界：
+
+- QuickLook 摘要行不带图标，条目表是纯文本两列，没有按目录折叠——够用，但不及 Keka 的预览面板。
+- 列表上限 400 条，超出时 `truncated = true`，界面目前不显示「还有 N 条」的提示。
+- appex 依赖宿主在 `/Applications`，开发态从 `target/release` 直接跑时 `pluginkit` 能登记，但预览是否生效未测——正式安装路径不受影响。
+- 服务菜单是静态文案：改了默认格式不会改菜单标题，只有结果提示会变。

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/plico-core", "crates/plico-formats", "crates/plico-cli", "src-tauri"]
-default-members = ["crates/plico-core", "crates/plico-formats", "crates/plico-cli"]
+members = ["crates/plico-core", "crates/plico-formats", "crates/plico-cli", "crates/plico-ql", "src-tauri"]
+default-members = ["crates/plico-core", "crates/plico-formats", "crates/plico-cli", "crates/plico-ql"]
 
 [workspace.package]
 version = "0.3.0"

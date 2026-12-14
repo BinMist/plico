@@ -213,6 +213,11 @@ pub fn set_locale(value: String) {
     }
 }
 
+/// 默认压缩格式（`zip` / `7z` / `tar.gz` …）。Finder 服务要用它。
+pub fn default_format(app: &AppHandle) -> String {
+    load(app).default_format
+}
+
 /// 取当前语言；还没初始化时按偏好文件现算一次。
 pub fn locale(app: &AppHandle) -> String {
     if let Ok(slot) = LOCALE.read() {

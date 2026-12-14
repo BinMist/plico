@@ -3453,6 +3453,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "plico-ql"
+version = "0.3.0"
+dependencies = [
+ "plico-core",
+ "plico-formats",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "plist"
 version = "1.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

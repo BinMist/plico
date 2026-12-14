@@ -1,0 +1,17 @@
+[package]
+name = "plico-ql"
+description = "QuickLook 预览扩展用的 C 接口（静态库）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "plico_ql"
+crate-type = ["staticlib"]
+
+[dependencies]
+plico-core = { path = "../plico-core" }
+plico-formats = { path = "../plico-formats" }
+serde.workspace = true
+serde_json.workspace = true
