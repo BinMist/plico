@@ -1,11 +1,11 @@
 {
-  "version": "0.3.0",
-  "notes": "P19–P29 合集：zip 写入改为并行（比 7-Zip 快约 3 倍），加密 zip 同样并行；7z 默认改用随包的 7zz，ISO 只读与 lzma/lzip/brotli/lz4 单流压缩补齐；新增历史记录抽屉、归档属性面板与首启引导卡；访达扩展与快速预览上线（右键压缩、空格预览）；打包和解压默认保真 Finder 标签与扩展属性（zip、tar）；格式菜单里 RAR 缺命令行时给出安装引导，预设开始携带元数据开关；换用新图标。",
-  "pub_date": "2026-12-14T04:48:13Z",
+  "version": "0.3.1",
+  "notes": "修一个只有真更新过才会撞上的问题：应用内更新是整包替换，更新完 macOS 会把快速预览扩展记成「未启用」，空格预览失效。0.3.1 起每次换版本会自己重新登记并启用两个访达扩展（用户手动关掉的不会被强行打开）。除此之外与 0.3.0 相同。",
+  "pub_date": "2026-12-14T04:58:10Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbUNuYUUxcTlnUVNQSXEwK2pIbnhZVjRXRVNiM1ZSNVJnU3V1K3hhSHZyWUVwSjVUbittYWVhVk1SRWJVL29zRHh1Rnk3eEErUXRmNXVVTk81S0lQdzRld2ZKaGZESWdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjIzNjkzCWZpbGU6UGxpY29fMC4zLjBfYWFyY2g2NC5hcHAudGFyLmd6CkdsazdCZEF6d0N4M3NJZGlWRzRBYVhTV2FUSTJtbmJOSjY5T2RTMUFQaytzdDJhZkdyOEcvNnFkTFFGWkdoK2luZ3dpL2tsTURCbmY5SUwzOUlpWUJnPT0K",
-      "url": "https://gitee.com/binsail/plico/releases/download/v0.3.0/Plico_0.3.0_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbUNuYUUxcTlnUVdSRnVQYWNZZ0hlVmRVeDc2eHVHL3BmdHVha0VRYnNWWlFHRWFmMU1YL0tHcjR1Y2JIQzVvTm5KbjlPNHhqbjRxOHJ3aHYrbEhybk9pV1dmRFEzcGdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI0MjkwCWZpbGU6UGxpY29fMC4zLjFfYWFyY2g2NC5hcHAudGFyLmd6CmRUUktMQXpxY1krdlRkV0I0aTAwQ09JakVTQ0JlRTgwQjVEVS9GNzBrSUNMSjF5OG1WbFM0SThLMXgrTnAycnJESWF5NWxxU1RPZjRMUzArTURhNkFRPT0K",
+      "url": "https://gitee.com/binsail/plico/releases/download/v0.3.1/Plico_0.3.1_aarch64.app.tar.gz"
     }
   }
 }
