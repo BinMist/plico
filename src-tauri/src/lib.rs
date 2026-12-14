@@ -17,6 +17,7 @@ mod urlcmd;
 mod history;
 mod journal;
 mod keychain;
+mod extensions;
 mod prefs;
 mod presets;
 mod update;
@@ -1819,6 +1820,10 @@ pub fn run() {
             // Finder「服务」菜单的两个入口：解压到此处 / 压缩为 zip
             #[cfg(target_os = "macos")]
             services::install(app.handle());
+            // 应用内更新是整包替换，pkd 那边会把新 appex 当成「未启用」；
+            // 换过版本就重新登记一次（只在版本变化时动，不抢用户的开关）
+            #[cfg(target_os = "macos")]
+            extensions::ensure(app.handle());
             // 语言要先定下来：Rust 侧发提示时也要按它选词
             prefs::set_locale(prefs::resolve(&prefs::load(app.handle()).locale).to_string());
             // 清临时拖拽目录不阻塞窗口出现，丢到后台线程；保留天数由偏好决定

@@ -4,7 +4,7 @@ members = ["crates/plico-core", "crates/plico-formats", "crates/plico-cli", "cra
 default-members = ["crates/plico-core", "crates/plico-formats", "crates/plico-cli", "crates/plico-ql"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 license = "MIT"
 authors = ["binsail"]

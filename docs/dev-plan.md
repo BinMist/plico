@@ -1324,3 +1324,42 @@ AppleDouble 里两个反直觉的点，写错就白忙：
 
 - 灰显的 RAR 仍可点，点了是「去下载」而不是「禁止」；装好 `rar` 不用重启，但要重开一次设置/菜单才会重新探测（`rar_available` 在窗口挂载时问一次）。
 - 资源叉依旧只写空的 id=2 记录，真资源叉还没打包。
+
+## P30・发版与「更新后扩展失效」修复（2026-12-14）
+
+结论先行：0.3.0 正式发到 Gitee Release，随后又在真实更新流程里挖出一个只有更新过才会撞上的问题——应用内更新是整包替换，更新完 macOS 会把快速预览扩展记成「未启用」，空格预览直接失效。修好后补发 0.3.1。
+
+### 发版结论
+
+| 版本 | 状态 | 说明 |
+| --- | --- | --- |
+| 0.3.0 | 已发 | P19–P29 全量功能，`latest.json` 指向它；从 0.2.0 实测「检查更新 → 下载 → 安装 → 重启」通过 |
+| 0.3.1 | 已发 | 修更新后 appex 掉启用状态；功能与 0.3.0 相同 |
+
+两版都是 arm64 thin + Apple Development 签名，别的机器首次打开需要右键「打开」；Developer ID 与公证仍未做。
+
+### 更新后扩展失效：怎么发现的
+
+在 0.2.0 上点「下载并安装」升到 0.3.0，装完 `pluginkit -m` 里 `app.plico.desktop.quicklook` 前面**少了 `+`**（FinderSync 还是 `+`）。也就是整包替换之后 pkd 把新 appex 当成了新东西，登记上了但没启用。命令行装的不会出现，因为 `install-app.sh` 自己跑了 `lsregister` + `pluginkit -a`，而更新走的是 Tauri 的整包替换，没人补这一步。
+
+### 改了什么
+
+| 位置 | 改动 |
+| --- | --- |
+| `src-tauri/src/extensions.rs` | 新增：版本号与 `app_config_dir/extensions-version` 不一致时，后台线程跑 `lsregister -f` → 两个 appex 各 `pluginkit -a` + `pluginkit -e use -i` → `qlmanage -r`，然后写入当前版本 |
+| `src-tauri/src/lib.rs` | setup 里挂 `extensions::ensure`（仅 macOS） |
+| `version.json` / 三处版本号 | 0.3.1 |
+
+只在**版本变化**时动手，所以用户手动在「系统设置 → 通用 → 登录项与扩展」里关掉的扩展不会每次启动被强行打开——这一点专门验过。
+
+### 验证
+
+- 反向：装 0.3.1 → `pluginkit -e ignore` 关掉快速预览 → 删掉版本标记 → 重启应用 → 自动恢复成 `+`，标记写回 0.3.1。
+- 正向：标记已是 0.3.1 时关掉扩展再启动 → 保持关闭，不被抢回。
+- 端到端：装 0.3.0 dmg → 应用内更新到 0.3.1 → 重启后两个扩展都是 `+`，`extensions-version` = 0.3.1。
+- 线上：`latest.json` = 0.3.1，两个 Release 的 dmg / app.tar.gz 都是 200；远端更新包与本地 sha256 一致，tar 内 `PlugIns` 两个 appex 齐全；dmg 挂载后同样齐全。
+
+### 已知边界
+
+- 更新包仍然只覆盖 `darwin-aarch64`，Intel 机器没有条目，也就不会被提示更新（真装了也跑不起来）。
+- 首次打开仍需右键（无 Developer ID / 无公证），下载页还没有写这句提示。

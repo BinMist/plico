@@ -3399,7 +3399,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plico"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -3423,7 +3423,7 @@ dependencies = [
 
 [[package]]
 name = "plico-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "clap",
  "plico-core",
@@ -3433,7 +3433,7 @@ dependencies = [
 
 [[package]]
 name = "plico-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "flate2",
  "libc",
@@ -3444,7 +3444,7 @@ dependencies = [
 
 [[package]]
 name = "plico-formats"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aes 0.9.4",
  "brotli 7.0.0",
@@ -3469,7 +3469,7 @@ dependencies = [
 
 [[package]]
 name = "plico-ql"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "plico-core",
  "plico-formats",
