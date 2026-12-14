@@ -1203,3 +1203,39 @@ let use_7zz = format == SevenZ && find_7zz().is_some();
 - **Finder 菜单没自动验**：`pluginkit` 显示已启用，但「右键 → 用 Plico 压缩」是否出现属于 GUI 行为，需要你点一下确认。
 - 扩展仍是 arm64 单架构，跟主程序一致；要不要出 x86_64 等 Developer ID 决定一起定。
 - Release 通道没跑（`release.sh` 会传 Gitee 并改 latest.json），本轮只验证到「构建 + 安装 + 注册」。
+
+## P27・换成正式 Logo（2026-12-14）
+
+结论先行：应用图标从早年的「三条灰横条」换成正式 Logo——蓝色收纳盒 + 白色 P + 青色文件与向上箭头。Dock、访达、DMG 卷标、快速预览面板都取自同一份 `icon.icns`，源文件留在 `docs/Plico-Logo-variants/`。
+
+### 怎么取的图
+
+设计给了 17 个变体（`00-master` 到 `16-variant-montage`），应用图标记用的是 `07-icon-color-transparent.png`——只有它是不带文字、不带上色的独立图形。处理步骤：
+
+1. 按 alpha 通道切掉透明边（906×850 的实际画布）；
+2. 等比缩到 **84%** 后居中放进 1024×1024 透明画布；
+3. `npx tauri icon` 生成全套 PNG / ICNS / ICO。
+
+84% 是照着 macOS Big Sur 之后的图标栅格定的：图标上下左右各留约 8% 空白。同时渲了 90% 那档对比，90% 的盒体几乎顶满画布，和系统 App 摆一起偏大一圈，所以取 84%。
+
+### 换掉了什么
+
+| 位置 | 处理 |
+| --- | --- |
+| `src-tauri/icons/icon.icns` | 全新（61 KB → 1.18 MB，包含 1024 母版） |
+| `src-tauri/icons/*.png`、`icon.ico` | 重新生成，Windows 那套 `Square*.png` 一并更新（暂未用） |
+| 空状态插图 | **没动**——那是界面里的线稿小插图，不是品牌标识，混用会让主窗显得吵 |
+| 仓库根 `app-icon.png` | 旧 `gen-icon.py` 的产物，已不再被引用，留着当历史 |
+
+`npx tauri icon` 会顺手生成 `icons/android/`、`icons/ios/`，macOS 项目用不上，已删掉，避免仓库里多出两棵无意义的目录树。
+
+### 验证
+
+- 32px 缩略图单独放大看过：盒体轮廓、P、箭头都还认得出，没有糊成一团。
+- 装进 `/Applications` 后 `Contents/Resources/icon.icns` 与源文件 MD5 一致，Dock 侧已刷新（旧实例被杀掉重开）。
+- 素材本身 7.8 MB，随仓库带走；重复的 `Plico-Logo-variants.zip` 已写进 `.gitignore`。
+
+### 已知边界
+
+- 图标只有一份 1024 母版，没做「浅色/深色」两套（macOS 的图标外观变体支持从 Sonoma 才有，暂不需要）。
+- 单色/反白变体（`08`、`09`、`10`）暂时没用上，将来做菜单栏常驻或小尺寸工具栏时可以直接取。
