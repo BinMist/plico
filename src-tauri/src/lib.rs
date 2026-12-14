@@ -1416,6 +1416,17 @@ fn start_extract(
 
 static WINDOW_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// 从访达双击压缩包启动时，主窗口不弹出来：解压直接在包旁边跑，想看界面
+/// 就点 Dock 图标（走 Reopen）。主窗在 tauri.conf 里是 visible=false，正常
+/// 启动时由前端初始化完主动叫出来，这里只管「被文件唤起」这一种情况。
+static OPENED_FROM_FINDER: AtomicBool = AtomicBool::new(false);
+
+/// 进程启动时刻。`open -a Plico xxx.zip` 会顺手送一个 Reopen（"重新激活"），
+/// Reopen 一到就把窗口显示出来，静默解压就白做了。所以启动后的一小段时间里
+/// 不听 Reopen；真被唤起要开窗，用户点 Dock 图标就行（那时早就过了这段窗口）。
+static STARTED_AT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+
 /// 设置面板单独开一个窗口（Keka 也是独立 Preferences 窗口），
 /// 主窗口只有 340 宽，塞不下九项设置。
 #[tauri::command]
@@ -1437,6 +1448,25 @@ fn open_settings(app: tauri::AppHandle) -> Result<(), String> {
     .build()
     .map(|_| ())
     .map_err(|err| err.to_string())
+}
+
+/// 主窗现在是不是露着的。前端用它判断「这次是不是访达双击进来的」：
+/// 窗口藏着就说明用户没在应用里操作，解压该直接落到包的旁边。
+#[tauri::command]
+fn main_visible(app: tauri::AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|window| window.is_visible().ok())
+        .unwrap_or(false)
+}
+
+/// 把主窗叫出来。隐藏启动时（双击压缩包）解到一半撞上加密包，
+/// 密码框得有地方显示，不能让用户对着一个看不见的窗口发呆。
+#[tauri::command]
+fn show_main(app: tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 /// 打开归档浏览窗口（P7a）。
@@ -1853,7 +1883,28 @@ pub fn run() {
                     cleanup_split_cache(age);
                 });
             }
+            // 双击压缩包时窗口不该抢镜：默认隐藏，稍等一会儿确认「不是被文件
+            // 唤起」再把主窗显示出来。真被唤起时 Opened 事件会先把这个标记立起来。
+            {
+                let _ = STARTED_AT.set(Instant::now());
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    // 只是兜底：正常情况下前端初始化完会主动把窗口叫出来
+                    //（它才知道待处理列表是不是空的），这里防的是 webview 挂了
+                    std::thread::sleep(Duration::from_millis(5000));
+                    if OPENED_FROM_FINDER.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let Some(window) = handle.get_webview_window("main") else { return };
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                    #[cfg(target_os = "macos")]
+                    chrome::align_later(&window, 400);
+                });
+            }
             if let Some(path) = std::env::args().skip(1).find(|arg| !arg.starts_with('-')) {
+                // 命令行/深链带路径启动，和访达双击是一回事：窗口别弹
+                OPENED_FROM_FINDER.store(true, Ordering::SeqCst);
                 if let Some(state) = app.try_state::<PendingOpen>() {
                     if let Ok(mut slot) = state.0.lock() {
                         slot.insert("main".to_string(), path);
@@ -1875,6 +1926,8 @@ pub fn run() {
             take_pending_open,
             take_pending_files,
             open_browse,
+            show_main,
+            main_visible,
             extract_archive,
             create_archive,
             resolve_archive_path,
@@ -1944,6 +1997,22 @@ pub fn run() {
                 }
             }
         }
+        if let tauri::RunEvent::Reopen { .. } = event {
+            // 启动那一瞬的 Reopen 是 `open -a` 顺手送的，不是用户点 Dock
+            let early = STARTED_AT
+                .get()
+                .map(|at| at.elapsed() < Duration::from_millis(2500))
+                .unwrap_or(false);
+            if early {
+                return;
+            }
+            if let Some(window) = handle.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+                #[cfg(target_os = "macos")]
+                chrome::align_later(&window, 120);
+            }
+        }
         if let tauri::RunEvent::Opened { urls } = event {
             for url in urls {
                 match url.scheme() {
@@ -1957,9 +2026,19 @@ pub fn run() {
                                 queue.push(path);
                             }
                         }
+                        // 主窗此刻还藏着（或者压根还没建出来——Opened 会比 setup
+                        // 更早到），说明这次是「双击压缩包」进来的：窗口保持不出现，
+                        // 前端收到 silent=true 就把包直接解到它旁边。
+                        let silent = match handle.get_webview_window("main") {
+                            Some(main) => !main.is_visible().unwrap_or(false),
+                            None => true,
+                        };
+                        if silent {
+                            OPENED_FROM_FINDER.store(true, Ordering::SeqCst);
+                        }
                         // 只发一个「有东西进来了」的信号，内容由前端整批取走
                         if let Some(window) = urlcmd::active_window(handle) {
-                            let _ = window.emit("plico://pending", ());
+                            let _ = window.emit("plico://pending", silent);
                         }
                     }
                     _ => {}

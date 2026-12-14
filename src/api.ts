@@ -87,6 +87,16 @@ export function readArchiveInfo(
   return invoke<ArchiveInfo>("archive_info", { path, password });
 }
 
+/** 主窗现在是不是露着的（藏着=访达双击进来的，解压落到包旁边）。 */
+export async function mainVisible(): Promise<boolean> {
+  return invoke<boolean>("main_visible").catch(() => true);
+}
+
+/** 把主窗叫出来：隐藏启动时解到加密包，得让密码框有地方显示。 */
+export async function showMain(): Promise<void> {
+  await invoke("show_main");
+}
+
 export async function pickDirectory(title: string): Promise<string | null> {
   const selected = await open({ multiple: false, directory: true, title });
   return typeof selected === "string" ? selected : null;

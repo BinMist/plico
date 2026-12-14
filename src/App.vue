@@ -13,8 +13,8 @@ import KekaWindow from "./components/KekaWindow.vue";
 import PasswordDialog from "./components/PasswordDialog.vue";
 import ConflictDialog from "./components/ConflictDialog.vue";
 import UpdateDialog from "./components/UpdateDialog.vue";
-import { openBrowse, pickArchive, pickDirectory, pickFiles, verifyArchive } from "./api";
-import { basename } from "./types";
+import { openBrowse, pickArchive, pickDirectory, pickFiles, showMain, verifyArchive } from "./api";
+import { basename, dirname } from "./types";
 import { usePrefsStore } from "./stores/prefs";
 import { isArchivePath, useTasksStore } from "./stores/tasks";
 import { useUpdateStore } from "./stores/update";
@@ -98,11 +98,19 @@ onMounted(async () => {
 
     // Finder 里「用 Plico 打开」：包就解，别的就压（Keka 也是这么分流）。
     // 一次选了多个也只发一个信号，这里整批取走再分流——批量建包要靠这一整批。
+    // 启动时窗口是藏着的（tauri.conf 里 visible=false），由这里决定要不要露脸：
+    // 有东西等着处理就继续藏着（双击压缩包静默解压），空手启动才显示。
+    let openedWithFiles = false;
+    // 访达双击 / 「用 Plico 打开」进来的一批：窗口别弹，包直接解在它旁边
+    //（用户要的就是「不用弹窗，解到当前目录」）。
     const drainPending = async () => {
       const paths = await invoke<string[]>("take_pending_files").catch(() => [] as string[]);
-      if (paths.length) await tasks.accept(paths);
+      if (paths.length) {
+        openedWithFiles = true;
+        await tasks.accept(paths, true);
+      }
     };
-    unlistenOpen = await listen("plico://pending", () => {
+    unlistenOpen = await listen<boolean>("plico://pending", () => {
       void drainPending();
     });
 
@@ -159,10 +167,19 @@ onMounted(async () => {
     // 「用 Plico 打开」攒下的一批
     const pending = await invoke<string | null>("take_pending_open");
     if (pending) {
-      if (isArchivePath(pending)) await tasks.extract(pending);
-      else await tasks.compress([pending]);
+      openedWithFiles = true;
+      // 从外面丢进来的，包直接解在它旁边（不套同名文件夹）
+      if (isArchivePath(pending)) {
+        await tasks.extract(pending, undefined, dirname(pending));
+      } else {
+        await tasks.compress([pending]);
+      }
     }
     await drainPending();
+
+    // 空手启动才把窗口显示出来；带着压缩包来的就留在后面安静解完
+    //（点 Dock 图标仍能把它叫回来，走系统的 Reopen）
+    if (!openedWithFiles) await showMain();
 
     if (prefs.autoCheckUpdate) void updater.check(true);
   } catch (err) {

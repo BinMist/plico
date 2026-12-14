@@ -17,6 +17,7 @@ import {
   extractArchive,
   resolveArchivePath,
   revealInFinder,
+  showMain,
 } from "../api";
 import type { PendingJob } from "../api";
 import type { CreateFormat } from "../api";
@@ -260,8 +261,10 @@ export const useTasksStore = defineStore("tasks", {
         task.status = "failed";
         task.error = event.payload.message;
         this.pump();
-        // 加密包：把密码框叫出来，用户填完直接重试
+        // 加密包：把密码框叫出来，用户填完直接重试。窗口可能是藏着的
+        //（双击压缩包启动），先把它显示出来，否则弹窗弹在一个看不见的地方。
         if (event.payload.message.includes("密码")) {
+          void showMain();
           this.pendingPassword = {
             path: task.kind === "extract" ? task.source : "",
             error: event.payload.message,
@@ -458,13 +461,22 @@ export const useTasksStore = defineStore("tasks", {
       }
     },
 
-    /** 拖进来的路径：包和解混在一起时各归各的。 */
-    async accept(paths: string[]) {
+    /**
+     * 拖进来的路径：包和解混在一起时各归各的。
+     *
+     * `beside` 表示这批是「从访达双击 / 用 Plico 打开」进来的：这种动作发生在
+     * 应用之外，用户没地方去挑落点，就别再套同名文件夹，直接把内容摊在压缩包
+     * 所在目录（拖进窗口那种应用内操作仍按偏好走）。
+     */
+    async accept(paths: string[], beside = false) {
       if (paths.length === 0) return;
       const archives = paths.filter(isArchivePath);
       const plain = paths.filter((path) => !isArchivePath(path));
       // 一次拖进多个包，按 Keka 的做法每个都解出来
-      for (const archive of archives) await this.extract(archive);
+      for (const archive of archives) {
+        if (beside) await this.extract(archive, undefined, dirname(archive));
+        else await this.extract(archive);
+      }
       if (plain.length) await this.compress(plain);
     },
 
