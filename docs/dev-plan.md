@@ -1387,3 +1387,7 @@ AppleDouble 里两个反直觉的点，写错就白忙：
 - 应用内自测（`chrome.rs` 内临时打印后已删）：三颗按钮 `center_from_top = 23`，与格式按钮（`height: 24px`，在 46px 头里居中）同高。
 - 截图（`screencapture -l <window id>`）：三颗圆点中心 22.5pt、7Z 按钮中心 23.25pt，肉眼一条线；背景 `#ffffff`。
 - 注意：本机在远程/录屏状态下，窗口左上角会被 macOS 26 的窗口共享指示胶囊（独立窗口 `WindowSharingSessionButton`，66×20）盖住，区域截图看不到圆点，只有按窗口号截图才看得到；AX 报出来的按钮位置（offset 8 / 16×16）与实际渲染不符，不能用作判据。
+
+### 签名决策（2026-12-14 定）
+
+不买 Developer ID。Plico 维持 `Apple Development: 136208716@qq.com (LFG25526BM)` / Team `MCJL6VLRBQ` 签名，定位为**内部测试分发**：不做公证、不出 Intel/universal 包、不追求双击即开。别的机器首次打开右键「打开」即可，这条写进下载页即可，不再作为缺陷跟踪。
