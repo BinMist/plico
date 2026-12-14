@@ -1561,3 +1561,14 @@ let force_zip64 = std::env::var_os("PLICO_FORCE_ZIP64").is_some();
 **测试与磁盘**
 
 `p21` 的取消用例原来造 160 MB 临时数据，磁盘一紧就直接 ENOSPC 挂掉。改成 64 MB、取消阈值 12ms，跑完 0.19s。`npm run check` 全绿。
+
+## P36 深度测试与 7z 写入加固（2026-12-14）
+
+完整报告见 `docs/test-report-2026-12-14.md`。要点：
+
+- 功能矩阵 63 项断言全过（7 种目录型归档 + 8 种单文件流，含第三方互操作）。
+- 7z 写入从「让 7zz 自己递归」改成「候选清单 `@list` 显式喂给 7zz」，修掉三个真问题：符号链接环导致整包失败、emoji 文件名被判成非法条目、排除规则被 7zz 重扫绕过。
+- 7zz 的 stderr 改为边读边留尾部，失败时错误信息里带上 7zz 原话。
+- flate2 后端显式锁 `zlib-rs`；性能复测改用 release（早前 debug 测出的「zip 慢 10 倍」是构建模式假象）。128 MiB 不可压：Plico zip 2.39 s（ditto 2.48 s）、7z 6.37 s（7zz 6.89 s）、tar.gz 1.70 s（bsdtar 2.30 s）；解包 zip 0.28 s（ditto 0.74 s）、7z 0.26 s（7zz 2.46 s）。
+- 新增 `crates/plico-formats/tests/sevenzip_listfile.rs`；`tests/batch.rs` 条目数断言按「7z 包内不含非空目录条目」的新口径调整。
+- 遗留：`--symlinks store` 对 7z 尚未真正生效（`collect` 里 Store 与 Skip 同分支），已写进报告待修。

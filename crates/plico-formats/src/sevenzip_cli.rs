@@ -76,6 +76,8 @@ use std::os::unix::fs::PermissionsExt;
 pub fn write_with_7zz(
     archive: &Path,
     sources: &[PathBuf],
+    candidates: &[crate::create::Candidate],
+    skipped: usize,
     options: &CreateOptions,
     on_progress: &mut dyn FnMut(Progress),
     should_cancel: &dyn Fn() -> bool,
@@ -87,8 +89,38 @@ pub fn write_with_7zz(
     })?;
     let password = options.password.as_deref().filter(|value| !value.is_empty());
 
-    let (cwd, names) = work_dir_and_names(sources)?;
-    let (files, bytes, skipped) = measure(sources, options.exclude_mac, &options.exclude)?;
+    let (cwd, _) = work_dir_and_names(sources)?;
+    // 条目表用 collect 那一份：排除、符号链接、mac 垃圾都已经在这一步筛过了。
+    // 不再让 7zz 自己递归——它默认跟随符号链接，遇上环会打一堆 errno 然后整体退出 1。
+    let mut names: Vec<String> = Vec::new();
+    for candidate in candidates.iter() {
+        let name = candidate
+            .source
+            .strip_prefix(&cwd)
+            .map(|rel| rel.to_string_lossy().to_string())
+            .unwrap_or_else(|_| candidate.name.clone());
+        if candidate.is_dir {
+            // 只有「磁盘上真的空」的目录才能写进清单：7zz 见到目录名会整棵重扫，
+            // 一旦目录里还有东西（被排除的 *.log、符号链接、mac 垃圾），它就会把这些
+            // 重新塞进包里——排除规则失效，符号链接环还会把整包拖失败。
+            // 非空目录不写：子项的路径自带目录，解包时照样会建出来。
+            match fs::read_dir(&candidate.source) {
+                Ok(mut iter) => {
+                    if iter.next().is_some() {
+                        continue;
+                    }
+                }
+                Err(_) => continue,
+            }
+        }
+        names.push(name);
+    }
+    let files = candidates.iter().filter(|item| !item.is_dir).count();
+    let bytes: u64 = candidates
+        .iter()
+        .filter(|item| !item.is_dir)
+        .map(|item| fs::metadata(&item.source).map(|meta| meta.len()).unwrap_or(0))
+        .sum();
 
     let archive = resolve_output_path(archive);
     // 7zz 是在 `current_dir(&cwd)` 里跑的，相对路径会被解析到源目录里——
@@ -118,45 +150,59 @@ pub fn write_with_7zz(
     if let Some(threads) = options.threads.filter(|n| *n > 0) {
         command.arg(format!("-mmt={threads}"));
     }
-    // 自定义排除：`-xr!` 是递归匹配，子目录里同名文件也一起排除
-    for pattern in &options.exclude {
-        let pattern = pattern.trim();
-        if !pattern.is_empty() {
-            command.arg(format!("-xr!{pattern}"));
-        }
-    }
-    // 内置 writer 会跳过 .DS_Store / ._* / __MACOSX，7zz 不主动跳，得显式排除，
-    // 否则「默认跳过 Mac 元数据」这个偏好只在兜底路径生效
-    if options.exclude_mac {
-        for pattern in ["-xr!.DS_Store", "-xr!._*", "-xr!__MACOSX"] {
-            command.arg(pattern);
-        }
-    }
-    // 跳过符号链接：7zz 默认会「跟随」链接（-snl-），跟上就是把它指向的内容打进包，
-    // 和「跳过」的语义相反。逐个按相对路径排除，链接指向的目录也就不会递归进去
-    if options.symlinks == SymlinkPolicy::Skip {
-        for link in collect_symlinks(&cwd, &names)? {
-            command.arg(format!("-x!{link}"));
-        }
-    }
+    // 自定义排除与符号链接策略都已在清单里体现，7zz 只看清单，不再自己递归
     if password.is_some() {
         // 头部加密是可选项：开了连文件名都要密码才能看
         command.arg(if options.header_encryption { "-mhe=on" } else { "-mhe=off" });
         // `-p` 不带值，让 7zz 从 stdin 读，避免密码出现在 ps 里
         command.arg("-p");
     }
+    // 清单写成临时文件交给 7zz（`@file`）：几十万条也不会撞参数长度上限。
+    // 但 7zz 读清单时按老口径解码，非 BMP 字符（emoji 之类 4 字节 UTF-8）会被判成
+    // 「Incorrect item in listfile」直接退出 7——这类名字只能走命令行参数（execve 传字节，没有编码问题）。
+    let (listed, direct): (Vec<String>, Vec<String>) = names
+        .into_iter()
+        .partition(|name| name.chars().all(|ch| (ch as u32) <= 0xFFFF && ch != '\n' && ch != '\r'));
+    let list_path = std::env::temp_dir().join(format!(
+        "plico-7z-{}-{}.list",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    fs::write(&list_path, format!("{}\n", listed.join("\n")))?;
     command.arg("-y").arg("-bsp1").arg(&archive_abs);
-    for name in &names {
+    if !listed.is_empty() {
+        command.arg(format!("@{}", list_path.display()));
+    }
+    for name in &direct {
         command.arg(name);
     }
     command
         .current_dir(&cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        // stderr 不参与解析，接成 null 而不是 piped：管道没人读，7zz 写满缓冲会卡死
-        .stderr(Stdio::null());
+        // stderr 另起线程读：既不会写满缓冲卡死，失败时还能把 7zz 的原话带出来
+        .stderr(Stdio::piped());
 
     let mut child = command.spawn().map_err(PlicoError::Io)?;
+    let stderr_tail = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut collected = Vec::new();
+            let mut scratch = [0u8; 512];
+            while let Ok(read) = pipe.read(&mut scratch) {
+                if read == 0 {
+                    break;
+                }
+                collected.extend_from_slice(&scratch[..read]);
+                if collected.len() > 8192 {
+                    collected.drain(..collected.len() - 8192);
+                }
+            }
+            String::from_utf8_lossy(&collected).trim().to_string()
+        })
+    });
     if let (Some(mut stdin), Some(value)) = (child.stdin.take(), password) {
         let _ = writeln!(stdin, "{value}");
     }
@@ -195,6 +241,10 @@ pub fn write_with_7zz(
     }
 
     let status = child.wait().map_err(PlicoError::Io)?;
+    let _ = fs::remove_file(&list_path);
+    let detail = stderr_tail
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
 
     if cancelled {
         let _ = fs::remove_file(&archive_abs);
@@ -202,10 +252,12 @@ pub fn write_with_7zz(
     }
     if !status.success() {
         let _ = fs::remove_file(&archive_abs);
-        return Err(PlicoError::Other(format!(
-            "7zz 退出码 {}（密码为空、路径不可读或磁盘满了都会这样）",
-            status.code().unwrap_or(-1)
-        )));
+        let code = status.code().unwrap_or(-1);
+        return Err(PlicoError::Other(if detail.is_empty() {
+            format!("7zz 退出码 {code}（密码为空、路径不可读或磁盘满了都会这样）")
+        } else {
+            format!("7zz 退出码 {code}：{detail}")
+        }));
     }
 
     if options.verify {
@@ -309,70 +361,6 @@ fn common_root(sources: &[PathBuf]) -> PathBuf {
         }
     }
     root
-}
-
-/// 列出要排除的符号链接（相对工作目录的路径）
-fn collect_symlinks(cwd: &Path, names: &[String]) -> Result<Vec<String>> {
-    let mut links = Vec::new();
-    let mut stack: Vec<PathBuf> = names.iter().map(|name| cwd.join(name)).collect();
-    while let Some(path) = stack.pop() {
-        let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() {
-            if let Ok(rel) = path.strip_prefix(cwd) {
-                links.push(rel.to_string_lossy().to_string());
-            }
-        } else if meta.is_dir() {
-            for entry in fs::read_dir(&path)? {
-                stack.push(entry?.path());
-            }
-        }
-    }
-    Ok(links)
-}
-
-/// 统计文件数与原始字节数：交给 7zz 之前先给 UI 一个确定的总量。
-///
-/// 7zz 自己会递归，这里的排除只影响统计口径；真正不写进包靠的是 `-xr!` 参数，
-/// 两边的匹配规则都来自 [`crate::create::is_excluded`]。
-fn measure(
-    sources: &[PathBuf],
-    exclude_mac: bool,
-    exclude: &[String],
-) -> Result<(usize, u64, usize)> {
-    let mut files = 0usize;
-    let mut bytes = 0u64;
-    let mut skipped = 0usize;
-    let mut stack: Vec<(PathBuf, String)> = Vec::new();
-    for source in sources {
-        let root_name = source
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_default();
-        stack.push((source.clone(), root_name));
-    }
-    while let Some((path, rel)) = stack.pop() {
-        let meta = fs::symlink_metadata(&path)?;
-        if meta.is_dir() {
-            for entry in fs::read_dir(&path)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if exclude_mac && is_mac_junk(&name) {
-                    continue;
-                }
-                let child_rel = format!("{rel}/{name}");
-                if crate::create::is_excluded(&child_rel, exclude) {
-                    skipped += 1;
-                    continue;
-                }
-                stack.push((entry.path(), child_rel));
-            }
-        } else if meta.is_file() {
-            files += 1;
-            bytes += meta.len();
-        }
-    }
-    Ok((files, bytes, skipped))
 }
 
 pub(crate) fn is_mac_junk(name: &str) -> bool {

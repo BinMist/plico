@@ -54,7 +54,9 @@ fn each_makes_one_archive_per_source() {
         assert!(out.exists(), "缺少 {name}.7z");
         let reader = plico_formats::open(&out).expect("产物应可读取");
         let entries = reader.entries();
-        assert_eq!(entries.len(), 2, "{name}.7z 应只有一个目录和它下面一个文件");
+        // 7z 走 7zz 的清单模式：非空目录不写条目（写进去 7zz 就会整棵重扫，
+        // 既会把用户的排除规则扫回来，也会踩到符号链接环），空目录仍然保留
+        assert_eq!(entries.len(), 1, "{name}.7z 应只有它下面那一个文件");
         assert!(
             entries.iter().all(|e| e.path.starts_with(name)),
             "{name}.7z 里应只有 {name} 这一支"

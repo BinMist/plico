@@ -270,14 +270,14 @@ pub fn resolve_output_path(target: &Path) -> PathBuf {
     }
 }
 
-struct Candidate {
+pub(crate) struct Candidate {
     /// 归档内路径，`/` 分隔
-    name: String,
-    source: PathBuf,
-    mode: u32,
-    mtime: Option<u64>,
+    pub(crate) name: String,
+    pub(crate) source: PathBuf,
+    pub(crate) mode: u32,
+    pub(crate) mtime: Option<u64>,
     /// 目录条目：只占位不读内容，但空目录全靠它才留得下来
-    is_dir: bool,
+    pub(crate) is_dir: bool,
 }
 
 /// 创建归档。
@@ -680,6 +680,8 @@ fn create_one(
         crate::sevenzip_cli::write_with_7zz(
             archive,
             sources,
+            &candidates,
+            report.skipped,
             options,
             on_progress,
             should_cancel,
