@@ -1391,3 +1391,37 @@ AppleDouble 里两个反直觉的点，写错就白忙：
 ### 签名决策（2026-12-14 定）
 
 不买 Developer ID。Plico 维持 `Apple Development: 136208716@qq.com (LFG25526BM)` / Team `MCJL6VLRBQ` 签名，定位为**内部测试分发**：不做公证、不出 Intel/universal 包、不追求双击即开。别的机器首次打开右键「打开」即可，这条写进下载页即可，不再作为缺陷跟踪。
+
+## P31.1 · 加密 zip 的三方互操作验证（D8）
+
+用的是 P29 之后一直在用的三套工具：7-Zip 23.01（`/tmp/7zun/7zz`）、Keka（`/Applications/Keka.app`，走它的 `--cli 7zz`）、以及 macOS 自带的 libarchive（`bsdtar 3.5.3 / libarchive 3.7.4`，`ditto` 和归档实用工具都走这条）。
+
+### 正向：Plico 造的 AES zip 别人能不能解
+
+语料：4 个文件（空文件、300 KB 随机、`中文 名称.txt`、普通文本），密码含空格 `p@ss w0rd`。
+
+| 读取方 | 结果 |
+| --- | --- |
+| 7-Zip `7zz t/x -p` | **通过**，4 条目全部正确 |
+| Keka（`Keka --cli 7zz x`） | **通过**，内容逐字节一致 |
+| libarchive（`bsdtar -x --passphrase`） | **内容正确但报错**：每个加密条目打一行 `Unsupported ZIP compression method (aes)`，进程 `exit 1`，解出的文件哈希与源一致 |
+| Info-ZIP `unzip` 6.0 | 不支持 AES（`need PK compat. v5.1`），属预期 |
+| `ditto -x -k` | 需要交互式密码，脚本里无法验证；行为同 libarchive 待确认 |
+
+### 反向：别人造的 AES zip Plico 能不能解
+
+| 产物 | 结果 |
+| --- | --- |
+| 7-Zip `-mem=AES256` | **通过**，4 文件一致 |
+| Keka 打包（`--cli 7zz a -mem=AES256`） | **通过**，4 文件一致 |
+| 密码错误 | 明确报「密码错误」，退出码 11，不落半成品文件 |
+
+### 查到的三件事
+
+1. **libarchive 对我们的包报错、对 7-Zip 的包不报**。已做过排除：把 7-Zip 的包逐项注入我们头部的差异（UTF-8 标志位、`version made by`、外部属性、去掉 `0x000a` 时间戳 extra、条目顺序、`__MACOSX` 目录项），注入后 `bsdtar` 依旧 `exit 0`；反向把我们的包清掉 UTF-8 位、改 `version made by`、把 AES 里的方法从 Deflate 降成 Store，**依旧 `exit 1`**。所以触发条件还没定位，剩下要逐字节 bisect 头部。
+2. **7-Zip / Keka 在 AES 里一律用 Store**（`-mem=AES256` 时即使指定 `-mm=Deflate` 也退化成 Store），我们的写入器是 AES-256 + Deflate。这个差异不是告警的原因（我们的 Store 版同样告警），但对第三方读者更友好。
+3. **顺手发现的真缺陷**：我们写的 `__MACOSX` 目录条目 DOS 时间戳是 0，`7zz l` 显示成 `1980-01-01 00:00:00`。
+
+### 结论
+
+互操作性本身是通的——AES-256 加密内容在 7-Zip 与 Keka 上都完好，反向也通。唯一没清的是 libarchive 那条「能解但报错」的路径，它会污染脚本的退出码，也可能让访达双击后弹「操作失败」。下一步优先级：先让人在访达里双击一次确认表现，再决定要不要花半天做头部 bisect。
