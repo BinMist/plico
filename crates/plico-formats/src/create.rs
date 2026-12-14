@@ -637,11 +637,10 @@ fn create_one(
         }
     }
 
-    // 加密写入内置 writer 做不到；固实与「保留符号链接」也只有 7-Zip 能给，统一交给 7zz
+    // 7z 写入默认交给 7zz：多核 LZMA2 + BCJ，比内置的单线程 sevenz-rust 快且压得更紧。
+    // 找不到 7zz 才退回内置 writer（加密/固实/保留链接那时会直接报错，因为内置做不到）
     let use_7zz = options.format == OutputFormat::SevenZ
-        && (options.password.as_deref().map(|p| !p.is_empty()).unwrap_or(false)
-            || options.solid
-            || options.symlinks == SymlinkPolicy::Store);
+        && crate::sevenzip_cli::find_7zz().is_some();
     if options.symlinks == SymlinkPolicy::Store
         && !matches!(options.format, OutputFormat::SevenZ | OutputFormat::Rar)
     {

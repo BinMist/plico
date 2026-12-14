@@ -1,7 +1,10 @@
-//! 需要 7-Zip 才能办到的 7z 写入走外部二进制。
+//! 7z 写入优先走外部 7zz（多核 LZMA2 + BCJ 过滤器），内置 writer 只当兜底。
 //!
-//! 三条路径都会落到这里：
-//! - **加密**：`sevenz-rust` 0.6.1 的 writer 没有设密码的入口，自己写不出加密包；
+//! 从 P25 起 **默认就走 7zz**：`sevenz-rust` 0.6.1 是单线程、只支持 LZMA2、
+//! 没有 BCJ，同一份物料比 7zz 慢一大截且压得更差。只有找不到 7zz 时才退回内置 writer。
+//!
+//! 早先只在这三种情况下走 7zz，现在仍然由它独家提供：
+//! - **加密**：内置 writer 没有设密码的入口；
 //! - **固实压缩**（`-ms=on`）：内置 writer 是逐条压缩的非固实包；
 //! - **保留符号链接**（`-snl`）：内置 writer 只写普通文件。
 //!
@@ -88,7 +91,14 @@ pub fn write_with_7zz(
     let (files, bytes) = measure(sources, options.exclude_mac)?;
 
     let archive = resolve_output_path(archive);
-    if let Some(parent) = archive.parent() {
+    // 7zz 是在 `current_dir(&cwd)` 里跑的，相对路径会被解析到源目录里——
+    // 之前 CLI 传相对路径就会出现「报已创建、文件却在源目录」。这里统一换成绝对路径。
+    let archive_abs = if archive.is_absolute() {
+        archive.clone()
+    } else {
+        std::env::current_dir()?.join(&archive)
+    };
+    if let Some(parent) = archive_abs.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
@@ -104,13 +114,27 @@ pub fn write_with_7zz(
     if options.symlinks == SymlinkPolicy::Store {
         command.arg("-snl");
     }
+    // 内置 writer 会跳过 .DS_Store / ._* / __MACOSX，7zz 不主动跳，得显式排除，
+    // 否则「默认跳过 Mac 元数据」这个偏好只在兜底路径生效
+    if options.exclude_mac {
+        for pattern in ["-xr!.DS_Store", "-xr!._*", "-xr!__MACOSX"] {
+            command.arg(pattern);
+        }
+    }
+    // 跳过符号链接：7zz 默认会「跟随」链接（-snl-），跟上就是把它指向的内容打进包，
+    // 和「跳过」的语义相反。逐个按相对路径排除，链接指向的目录也就不会递归进去
+    if options.symlinks == SymlinkPolicy::Skip {
+        for link in collect_symlinks(&cwd, &names)? {
+            command.arg(format!("-x!{link}"));
+        }
+    }
     if password.is_some() {
         // 头部加密是可选项：开了连文件名都要密码才能看
         command.arg(if options.header_encryption { "-mhe=on" } else { "-mhe=off" });
         // `-p` 不带值，让 7zz 从 stdin 读，避免密码出现在 ps 里
         command.arg("-p");
     }
-    command.arg("-y").arg("-bsp1").arg(&archive);
+    command.arg("-y").arg("-bsp1").arg(&archive_abs);
     for name in &names {
         command.arg(name);
     }
@@ -118,7 +142,8 @@ pub fn write_with_7zz(
         .current_dir(&cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        // stderr 不参与解析，接成 null 而不是 piped：管道没人读，7zz 写满缓冲会卡死
+        .stderr(Stdio::null());
 
     let mut child = command.spawn().map_err(PlicoError::Io)?;
     if let (Some(mut stdin), Some(value)) = (child.stdin.take(), password) {
@@ -161,11 +186,11 @@ pub fn write_with_7zz(
     let status = child.wait().map_err(PlicoError::Io)?;
 
     if cancelled {
-        let _ = fs::remove_file(&archive);
+        let _ = fs::remove_file(&archive_abs);
         return Err(PlicoError::Cancelled);
     }
     if !status.success() {
-        let _ = fs::remove_file(&archive);
+        let _ = fs::remove_file(&archive_abs);
         return Err(PlicoError::Other(format!(
             "7zz 退出码 {}（密码为空、路径不可读或磁盘满了都会这样）",
             status.code().unwrap_or(-1)
@@ -179,7 +204,7 @@ pub fn write_with_7zz(
             check.arg("-p");
         }
         let check = check
-            .arg(&archive)
+            .arg(&archive_abs)
             .current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -191,7 +216,7 @@ pub fn write_with_7zz(
             }
             let ok = proc.wait().map(|s| s.success()).unwrap_or(false);
             if !ok {
-                let _ = fs::remove_file(&archive);
+                let _ = fs::remove_file(&archive_abs);
                 return Err(PlicoError::Other("产物校验失败，已删除".to_string()));
             }
         }
@@ -265,6 +290,25 @@ fn common_root(sources: &[PathBuf]) -> PathBuf {
         }
     }
     root
+}
+
+/// 列出要排除的符号链接（相对工作目录的路径）
+fn collect_symlinks(cwd: &Path, names: &[String]) -> Result<Vec<String>> {
+    let mut links = Vec::new();
+    let mut stack: Vec<PathBuf> = names.iter().map(|name| cwd.join(name)).collect();
+    while let Some(path) = stack.pop() {
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            if let Ok(rel) = path.strip_prefix(cwd) {
+                links.push(rel.to_string_lossy().to_string());
+            }
+        } else if meta.is_dir() {
+            for entry in fs::read_dir(&path)? {
+                stack.push(entry?.path());
+            }
+        }
+    }
+    Ok(links)
 }
 
 /// 统计文件数与原始字节数：交给 7zz 之前先给 UI 一个确定的总量。

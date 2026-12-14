@@ -101,7 +101,14 @@ pub fn write_with_rar(
     let (files, bytes, sizes) = measure(sources, options.exclude_mac)?;
 
     let archive = resolve_output_path(archive);
-    if let Some(parent) = archive.parent() {
+    // 和 7zz 那边一样：命令是在 `current_dir(&cwd)` 里跑的，
+    // 相对路径会被解析到源目录去，因此统一给绝对路径
+    let archive_abs = if archive.is_absolute() {
+        archive.clone()
+    } else {
+        std::env::current_dir()?.join(&archive)
+    };
+    if let Some(parent) = archive_abs.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
@@ -138,7 +145,7 @@ pub fn write_with_rar(
         // 带 b 后缀：按字节算，避免 m / g 的进位差
         command.arg(format!("-v{size}b"));
     }
-    command.arg(&archive);
+    command.arg(&archive_abs);
     for name in &names {
         command.arg(name);
     }
