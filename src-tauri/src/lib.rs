@@ -1426,6 +1426,10 @@ static OPENED_FROM_FINDER: AtomicBool = AtomicBool::new(false);
 /// 不听 Reopen；真被唤起要开窗，用户点 Dock 图标就行（那时早就过了这段窗口）。
 static STARTED_AT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
+/// 最近一次「有文件从外面丢进来」的时刻。访达双击除了送文件，还会把应用
+/// 激活（Reopen），两者前后脚到；靠这个时间戳把那次激活和「用户点 Dock」区分开。
+static LAST_FILE_OPEN: Mutex<Option<Instant>> = Mutex::new(None);
+
 
 /// 设置面板单独开一个窗口（Keka 也是独立 Preferences 窗口），
 /// 主窗口只有 340 宽，塞不下九项设置。
@@ -2006,6 +2010,16 @@ pub fn run() {
             if early {
                 return;
             }
+            // 双击压缩包顺带的那次激活：文件刚进来，别把窗口顶出来
+            let just_opened = LAST_FILE_OPEN
+                .lock()
+                .ok()
+                .and_then(|slot| *slot)
+                .map(|at| at.elapsed() < Duration::from_millis(1500))
+                .unwrap_or(false);
+            if just_opened {
+                return;
+            }
             if let Some(window) = handle.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.set_focus();
@@ -2035,6 +2049,9 @@ pub fn run() {
                         };
                         if silent {
                             OPENED_FROM_FINDER.store(true, Ordering::SeqCst);
+                        }
+                        if let Ok(mut slot) = LAST_FILE_OPEN.lock() {
+                            *slot = Some(Instant::now());
                         }
                         // 只发一个「有东西进来了」的信号，内容由前端整批取走
                         if let Some(window) = urlcmd::active_window(handle) {
