@@ -1425,3 +1425,22 @@ AppleDouble 里两个反直觉的点，写错就白忙：
 ### 结论
 
 互操作性本身是通的——AES-256 加密内容在 7-Zip 与 Keka 上都完好，反向也通。唯一没清的是 libarchive 那条「能解但报错」的路径，它会污染脚本的退出码，也可能让访达双击后弹「操作失败」。下一步优先级：先让人在访达里双击一次确认表现，再决定要不要花半天做头部 bisect。
+
+### P31.1 续：告警的根因（已修）
+
+前面 bisect 到一半没定位，是因为一直在看**主条目**的头部。真正的触发点是那些 `__MACOSX/…/._name` 元数据条目——去读 libarchive 的 `archive_read_support_format_zip.c` 才看清：它读 AppleDouble 时会单独判一次压缩方法，只认 `0`（Store）和 `8`（Deflate），AES 的 `99` 直接落到 `default`，打的就是那句不带编号的 `Unsupported ZIP compression method (aes)`。带编号的那句才是主数据路径。所以告警条数一直等于 `._*` 条目数（4 个文件 → 4 条），而我之前注入头部差异怎么改都不影响。
+
+修法（`crates/plico-formats/src/create.rs`）：
+
+| 改动 | 理由 |
+| --- | --- |
+| 有密码时不再写 AppleDouble | 加密的 `._name` 触发上述告警；明文塞进加密包又会通过 `__MACOSX/` 树把文件名泄露出去。两头不划算，加密包干脆不带元数据 |
+| `__MACOSX/…` 目录条目给上真实时间 | 原来留空，DOS 时间落到 `1980-01-01 00:00:00`，`7zz l` 里很难看 |
+| `settings.keepXattrs.tip` 补一句「加密 zip 不写」 | 开关在加密场景下不生效，得写出来，和 P29 那条橙色提示同一套口径 |
+
+验证：
+
+- `plic add enc.zip src -p …` 后 `bsdtar -x --passphrase` → **exit 0**，无任何告警，内容哈希与源一致；`7zz l` 里不再有 `__MACOSX`，目录时间正常。
+- 未加密包行为不变（仍写 AppleDouble），`bsdtar` 同样是 exit 0。
+- 新增回归测试 `encrypted_zip_leaves_the_metadata_tree_out`（`tests/p28.rs`），钉住「加密包不含 `__MACOSX`」且内容能正确解回。
+- `cargo test --workspace` 全绿（新增 1 条，共 19 个测试文件全通过）、`npx vue-tsc --noEmit` 无错。

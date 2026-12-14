@@ -886,10 +886,14 @@ fn write_zip(
                 is_metadata: false,
             })
             .collect();
-        if options.keep_xattrs {
+        let password = options.password.as_deref().filter(|p| !p.is_empty());
+        // 加密包不写 AppleDouble：libarchive（访达、ditto、bsdtar 同一个引擎）
+        // 读到加密的 `._name` 元数据条目会报 "Unsupported ZIP compression method
+        // (aes)" 并把退出码变成 1；而 `._name` 若明文塞进加密包，文件名又会通过
+        // `__MACOSX/` 这棵树泄出去。两头都不划算，加密时就不带元数据。
+        if options.keep_xattrs && password.is_none() {
             append_apple_double(&mut entries, candidates);
         }
-        let password = options.password.as_deref().filter(|p| !p.is_empty());
         return crate::zip_parallel::write_parallel(
             archive,
             &entries,
@@ -1275,7 +1279,13 @@ fn append_apple_double(
             source: std::path::PathBuf::new(),
             data: Some(Vec::new()),
             mode: 0o40755,
-            mtime: None,
+            // 这里给个当下时间：留空会落到 DOS 时间 1980-01-01，归档工具里很难看
+            mtime: Some(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0),
+            ),
             is_dir: true,
             is_metadata: true,
         })

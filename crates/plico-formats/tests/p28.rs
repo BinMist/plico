@@ -196,3 +196,46 @@ fn ditto_reads_our_sidecar() {
         "ditto 没还原我们的属性"
     );
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+fn encrypted_zip_leaves_the_metadata_tree_out() {
+    // 加密包里一旦出现 `__MACOSX/._x`，libarchive（访达、ditto、bsdtar 同一个
+    // 引擎）会报 "Unsupported ZIP compression method (aes)" 并把退出码变成 1；
+    // 明文塞进去又会通过文件名泄露目录结构。所以加密时干脆不带元数据。
+    let dir = temp_dir("enc");
+    let src = dir.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("a.txt"), b"plain content").unwrap();
+    assert!(tag(&src.join("a.txt"), b"v"), "写属性失败");
+
+    let out = dir.join("enc.zip");
+    let options = CreateOptions {
+        format: OutputFormat::Zip,
+        level: 1,
+        exclude_mac: false,
+        keep_xattrs: true,
+        password: Some("pw".to_string()),
+        ..CreateOptions::default()
+    };
+    create(&out, &[src], &options, &mut |_| {}, &never_cancel).unwrap();
+
+    let reader = plico_formats::open(&out).unwrap();
+    let names: Vec<String> = reader.entries().iter().map(|e| e.path.clone()).collect();
+    assert!(
+        !names.iter().any(|n| n.contains("__MACOSX")),
+        "加密包不该带 __MACOSX：{names:?}"
+    );
+
+    let dest = dir.join("out");
+    let extract_options = ExtractOptions {
+        keep_xattrs: true,
+        password: Some("pw".to_string()),
+        ..ExtractOptions::new(&dest)
+    };
+    extract(&out, &extract_options, &mut |_| {}, &never_cancel).unwrap();
+    assert_eq!(
+        fs::read(dest.join("src/a.txt")).unwrap(),
+        b"plain content".to_vec()
+    );
+}
