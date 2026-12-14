@@ -35,6 +35,8 @@
     --text-secondary: rgba(235, 235, 245, 0.6);
     --text-tertiary: rgba(235, 235, 245, 0.3);
     --bg-content: #1e1e1e;
+    /* 窗口底色跟着暗色走，不然纯白底会把浅色字吃掉 */
+    --bg-window: #1e1e1e;
     --bg-sidebar: rgba(38, 38, 38, 0.78);
     --bg-row-hover: rgb(var(--ink-rgb) / 0.05);
     --accent-soft: color-mix(in srgb, AccentColor, transparent 78%);

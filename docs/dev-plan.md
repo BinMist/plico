@@ -1372,7 +1372,7 @@ AppleDouble 里两个反直觉的点，写错就白忙：
 
 | 位置 | 改动 |
 | --- | --- |
-| `src/styles.css` | `--bg-window`：`#ececed` → `#ffffff` |
+| `src/styles.css` | `--bg-window`：`#ececed` → `#ffffff`；暗色主题补一条 `--bg-window: #1e1e1e`，免得纯白底吃掉浅色字 |
 | `src-tauri/src/chrome.rs` | 新增：把三个标准按钮（tag 0/1/2）的垂直中心摆到窗口顶部往下 `HEADER_HEIGHT / 2 = 23pt`，即 `.keka-head`（46px）那条中线上；窗口 `Resized` 时重算 |
 | `src-tauri/src/lib.rs` | `mod chrome`；setup 里对 `main` / `browse` 各摆一次并在 400ms 后再补一次；`new_window` 建窗后同样处理；`app.run` 收到 `WindowEvent::Resized` 时对 `main` 与 `win-*` 重算 |
 | `src-tauri/tauri.conf.json` | `trafficLightPosition` `{13,14}` → `{13,23}`（只影响 tao 给的初始容器高度与横向缩进） |
