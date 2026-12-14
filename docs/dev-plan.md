@@ -1239,3 +1239,54 @@ let use_7zz = format == SevenZ && find_7zz().is_some();
 
 - 图标只有一份 1024 母版，没做「浅色/深色」两套（macOS 的图标外观变体支持从 Sonoma 才有，暂不需要）。
 - 单色/反白变体（`08`、`09`、`10`）暂时没用上，将来做菜单栏常驻或小尺寸工具栏时可以直接取。
+
+## P28・macOS 元数据保真（2026-12-14）
+
+结论先行：打包时会把扩展属性（Finder 彩色标签、下载来源、资源叉）一起写进包，解压时还原。zip 用 macOS 通行的 `__MACOSX/…/._name` AppleDouble 记录，tar 用 pax 的 `SCHILY.xattr.*`；7z 和 RAR 没有存放位置，开关对它们不生效。设置里给了独立开关，默认开。
+
+### 为什么是这个路线
+
+先摸清 macOS 自己怎么写，再照抄：
+
+1. `ditto -c -k --sequesterRsrc` 造样本 → 每个带属性的文件配一条 `__MACOSX/<dir>/._<name>`，内容是 AppleDouble。
+2. `tar -cf` 对照 → bsdtar 同样塞 `._name` 独立成员，而不是 pax 的 `SCHILY.xattr.*`（我们写的是 pax，读的时候两种都认）。
+3. 逐字节解 AppleDouble 布局，最终生成的字节与 ditto 产物**逐字节一致**（同一组属性下 `cmp` 无差异）。
+
+AppleDouble 里两个反直觉的点，写错就白忙：
+
+| 细节 | 正确的写法 | 写错的后果 |
+| --- | --- | --- |
+| 偏移 | 全部是「从文件开头算」的绝对值 | ditto 把 `._name` 当普通文件解，报 `File exists`，属性一条都不还原 |
+| 名字长度 | u16，**含结尾 NUL** | 同上，自己解析器反而能过，测不出问题 |
+| 值区 | 首尾相接不补齐 | 数据长度字段对不上 |
+| 条目表 | id=9（FinderInfo 块）+ 一条空的 id=2（资源叉） | 少 id=2 也能读，但和 ditto 不一致 |
+
+调这块的时候，只跑自己的往返测试是没用的——自洽的错误布局照样全绿，是拿 `ditto -x -k` 交叉验证才暴露出来的，所以 `p28.rs` 里保留了一条直接调 `ditto` 的测试。
+
+### 改了什么
+
+| 位置 | 改动 |
+| --- | --- |
+| `crates/plico-formats/src/xattr.rs` | 新增：`read` / `write`（libc）、`build_apple_double` / `parse_apple_double` |
+| `create.rs` | `keep_xattrs` 生效；zip 追加 `__MACOSX/` 与各级目录条目 + `._name` 记录；tar 写 pax |
+| `zip_parallel.rs` | `EntrySpec` 支持内存条目、带 `is_metadata` 标记；进度只数真实文件 |
+| `zip_reader.rs` | 先把 `._name` 收进内存再规划；`__MACOSX` 不当文件解出，写完回贴属性 |
+| `tar_reader.rs` | 读 `SCHILY.xattr.*` 回贴 |
+| `crates/plico-formats/src/lib.rs` | 「只有一个顶层目录」的判断不吃 `__MACOSX`，撞名照样整体改名 |
+| `crates/plico-ql/src/lib.rs` | 快速预览不列 `__MACOSX`，条目数按可见文件算 |
+| `crates/plico-core/src/extract.rs` | `ExtractOptions.keep_xattrs` |
+| `src-tauri` | `create_archive` 参数、`Prefs.keep_xattrs`、各调用点字段 |
+| 前端 | 偏好、api、任务接线；设置面板新增一行开关 + 说明 |
+
+### 验证
+
+- `cargo test --workspace` 全绿（含新增 `crates/plico-formats/tests/p28.rs` 5 条：zip 往返、开关关掉不写、tar pax 往返、7z 不报错、`ditto -x -k` 认我们的记录）。
+- `npx vue-tsc --noEmit` 无错。
+- 装进 `/Applications` 后台跑起来，设置面板里能看到「保留扩展属性与 Finder 标签」默认勾选。
+
+### 已知边界
+
+- **7z / RAR 存不了**：格式里没有放 xattr 的字段，开关对它们只是无效，UI 上只写了提示，没有灰显。
+- **每个文件都可能带一条 sidecar**：APFS 上新建文件自带 `com.apple.provenance`，所以 `__MACOSX` 下的记录数量与文件数相当。ditto 也是这样，暂时不做裁剪（裁掉会丢 Gatekeeper 的来源信息）。
+- **资源叉只读不写**：id=2 记录我们只写空条目，真的资源叉（老 PSD、剪贴板替身）不会被打包。
+- 上次磁盘写满的老问题又撞了两次：删掉 `target/release`、`target/debug/incremental` 才腾出空间重建，这两处都是可再生的构建产物。

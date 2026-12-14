@@ -79,7 +79,13 @@ fn list(path: &Path, limit: usize) -> String {
         Ok(reader) => {
             let info = reader.info().clone();
             let all = reader.entries();
-            let rows: Vec<Row> = all
+            // `__MACOSX` 是 AppleDouble 元数据树，不是用户眼里的内容：
+            // 预览里列出来只会让人以为包里多了一堆点文件
+            let visible: Vec<_> = all
+                .iter()
+                .filter(|e| e.path != "__MACOSX" && !e.path.starts_with("__MACOSX/"))
+                .collect();
+            let rows: Vec<Row> = visible
                 .iter()
                 .take(limit)
                 .map(|e| Row {
@@ -91,11 +97,11 @@ fn list(path: &Path, limit: usize) -> String {
                 .collect();
             json(&Preview {
                 format: info.format,
-                entries: info.entry_count,
+                entries: visible.len(),
                 total_size: info.total_size,
                 encrypted: info.encrypted,
                 header_encrypted: info.header_encrypted,
-                truncated: all.len() > rows.len(),
+                truncated: visible.len() > rows.len(),
                 list: rows,
             })
         }

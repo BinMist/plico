@@ -20,6 +20,8 @@ export interface Prefs {
   conflict: ConflictPolicy;
   defaultFormat: string;
   excludeMac: boolean;
+  /** 把 Finder 标签、资源叉等扩展属性一起打进包（zip / tar 有效） */
+  keepXattrs: boolean;
   /** 一次拖进多个项目时各自成包；关着就合成一个包 */
   eachSource: boolean;
   verify: boolean;
@@ -53,6 +55,7 @@ export const DEFAULT_PREFS: Prefs = {
   conflict: "rename",
   defaultFormat: "zip",
   excludeMac: true,
+  keepXattrs: true,
   eachSource: false,
   verify: false,
   revealAfterExtract: false,
@@ -113,6 +116,7 @@ export const usePrefsStore = defineStore("prefs", {
         conflict: this.conflict,
         defaultFormat: this.defaultFormat,
         excludeMac: this.excludeMac,
+        keepXattrs: this.keepXattrs,
         eachSource: this.eachSource,
         verify: this.verify,
         revealAfterExtract: this.revealAfterExtract,

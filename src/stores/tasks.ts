@@ -308,6 +308,7 @@ export const useTasksStore = defineStore("tasks", {
             // 密码不经过前端：设过「记住密码」由后端从钥匙串取
             split: prefs.splitMb > 0 ? prefs.splitMb * 1024 * 1024 : undefined,
             excludeMac: prefs.excludeMac,
+            keepXattrs: prefs.keepXattrs,
             verify: prefs.verify,
             solid: prefs.solid,
             // 文件名加密只在 7z 且真的设了密码时才有意义

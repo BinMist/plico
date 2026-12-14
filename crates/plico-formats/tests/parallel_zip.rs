@@ -47,7 +47,13 @@ fn order_and_large_entry_survive_parallel_write() {
 
     // 条目顺序要按目录遍历的原序，且名字带 `src/` 前缀
     let reader = open(&archive).unwrap();
-    let names: Vec<String> = reader.entries().iter().map(|e| e.path.clone()).collect();
+    // `__MACOSX` 是元数据树，集中放在末尾，不参与「按名字有序」的约定
+    let names: Vec<String> = reader
+        .entries()
+        .iter()
+        .map(|e| e.path.clone())
+        .filter(|name| !name.starts_with("__MACOSX"))
+        .collect();
     let mut sorted = names.clone();
     sorted.sort();
     assert_eq!(names, sorted, "条目必须按名字有序写入");

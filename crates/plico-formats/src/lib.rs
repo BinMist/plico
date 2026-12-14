@@ -14,6 +14,7 @@ mod tar_reader;
 mod zip_aes;
 mod zip_parallel;
 mod zip_reader;
+pub mod xattr;
 mod zip_time;
 
 pub use iso_reader::IsoReader;
@@ -23,6 +24,7 @@ pub use sevenzip_cli::find_7zz;
 pub use sevenz_reader::SevenZReader;
 pub use stream_reader::{Codec, StreamReader};
 pub use tar_reader::{Layer, TarReader};
+pub use xattr::{parse_apple_double, read as read_xattrs, write as write_xattrs};
 pub use zip_reader::ZipReader;
 
 use std::fs::{self, File};
@@ -376,6 +378,11 @@ fn plan_root(entries: &[plico_core::Entry], options: &ExtractOptions) -> Extract
     let mut has_child = false;
     for entry in entries {
         if entry.path.is_empty() {
+            continue;
+        }
+        // `__MACOSX` 是元数据树，不算内容的一部分；放进来会让「只有一个顶层目录」
+        // 的判断失效，撞名时就不整体改名了
+        if entry.path == "__MACOSX" || entry.path.starts_with("__MACOSX/") {
             continue;
         }
         let mut parts = entry.path.splitn(2, '/');

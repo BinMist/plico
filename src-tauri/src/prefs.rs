@@ -19,6 +19,8 @@ pub struct Prefs {
     pub default_format: String,
     /// 压缩时默认跳过 .DS_Store / ._*
     pub exclude_mac: bool,
+    /// 压缩时把 Finder 标签、资源叉等扩展属性一起打进包（zip / tar 有效）
+    pub keep_xattrs: bool,
     /// 一次拖进多个项目时各自成包（Keka 的默认行为）；关着就合成一个包
     pub each_source: bool,
     /// 压缩完默认回读校验
@@ -62,6 +64,7 @@ impl Default for Prefs {
             conflict: "rename".to_string(),
             default_format: "zip".to_string(),
             exclude_mac: true,
+            keep_xattrs: true,
             each_source: false,
             verify: false,
             reveal_after_extract: false,

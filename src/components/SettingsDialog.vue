@@ -169,6 +169,7 @@ function toggle(
     | "revealAfterExtract"
     | "extractIntoFolder"
     | "excludeMac"
+    | "keepXattrs"
     | "eachSource"
     | "encryptHeader"
     | "verify"
@@ -407,6 +408,17 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
             @change="toggle('excludeMac', ($event.target as HTMLInputElement).checked)"
           />
         </label>
+
+        <label class="pref-row">
+          <span class="pref-label">{{ t("settings.keepXattrs") }}</span>
+          <input
+            class="check"
+            type="checkbox"
+            :checked="prefs.keepXattrs"
+            @change="toggle('keepXattrs', ($event.target as HTMLInputElement).checked)"
+          />
+        </label>
+        <p class="col-tip pref-hint">{{ t("settings.keepXattrs.tip") }}</p>
 
         <label class="pref-row">
           <span class="pref-label">{{ t("settings.verify") }}</span>

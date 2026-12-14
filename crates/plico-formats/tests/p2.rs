@@ -200,6 +200,7 @@ fn creates_zip_tar_and_targz() {
             header_encryption: false,
             split: None,
             exclude_mac: true,
+            keep_xattrs: false,
             delete_source: false,
             each: false,
             verify: false,
@@ -306,6 +307,7 @@ fn create_never_overwrites_existing_archive() {
         header_encryption: false,
         split: None,
         exclude_mac: true,
+        keep_xattrs: false,
         delete_source: false,
         each: false,
         verify: false,
@@ -350,6 +352,7 @@ fn creates_7z_and_compressed_tars() {
             header_encryption: false,
             split: None,
             exclude_mac: true,
+            keep_xattrs: false,
             delete_source: false,
             each: false,
             verify: false,
@@ -395,6 +398,7 @@ fn zip_password_roundtrip() {
         header_encryption: false,
         split: None,
         exclude_mac: true,
+        keep_xattrs: false,
         delete_source: false,
         each: false,
         verify: false,
@@ -469,6 +473,7 @@ fn split_archive_is_readable_without_manual_join() {
         header_encryption: false,
         split: Some(16 * 1024),
         exclude_mac: true,
+        keep_xattrs: false,
         delete_source: false,
         each: false,
         verify: false,
@@ -505,6 +510,7 @@ fn zip_options() -> CreateOptions {
         header_encryption: false,
         split: None,
         exclude_mac: true,
+        keep_xattrs: false,
         delete_source: false,
         each: false,
         verify: false,
@@ -539,6 +545,7 @@ fn skips_mac_junk_by_default() {
     let archive = dir.join("raw.zip");
     let options = CreateOptions {
         exclude_mac: false,
+        keep_xattrs: false,
         ..options
     };
     let report = create(&archive, &[src], &options, &mut |_| {}, &|| false).unwrap();
@@ -718,6 +725,7 @@ fn seven_zip_password_roundtrip() {
         header_encryption: false,
         split: None,
         exclude_mac: true,
+        keep_xattrs: false,
         delete_source: false,
         each: false,
         verify: false,

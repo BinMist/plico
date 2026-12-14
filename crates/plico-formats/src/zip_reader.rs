@@ -80,12 +80,20 @@ impl ZipReader {
             .count();
         let bytes_total = self.info.total_size;
 
+        // ── 元数据：先把 `__MACOSX/…/._name` 里的扩展属性收进内存 ──────────
+        // 这些条目本身不是要解出来的文件，落盘只会让用户多看到一堆 `._*` 垃圾。
+        let xattrs = self.collect_xattrs(options.password.as_deref())?;
+
         // ── 规划：串行算好每条要写的目标路径 ──────────────────────────────
         let mut jobs: Vec<Job> = Vec::new();
         let mut planned: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
         for (idx, entry) in self.entries.iter().enumerate() {
             let normalized = &entry.path;
             if normalized.is_empty() || !options.accepts(normalized) {
+                continue;
+            }
+            // AppleDouble 记录：内容已经进了 xattrs，不再当成文件解
+            if normalized == "__MACOSX" || normalized.starts_with("__MACOSX/") {
                 continue;
             }
             if options.is_done(normalized) {
@@ -130,6 +138,7 @@ impl ZipReader {
                 target,
                 mode: if options.preserve_mode { entry.mode } else { None },
                 mtime: entry.mtime,
+                attrs: xattrs.get(normalized).cloned().unwrap_or_default(),
             });
         }
 
@@ -216,6 +225,63 @@ impl ZipReader {
         Ok(report)
     }
 
+    /// 把 `__MACOSX/…/._name` 里的扩展属性读出来，按「真实条目路径」建索引。
+    ///
+    /// 单条上限 4 MB：元数据再大也不值得为它卡住解压，超过就当作没有。
+    fn collect_xattrs(
+        &self,
+        password: Option<&str>,
+    ) -> Result<std::collections::HashMap<String, Vec<(String, Vec<u8>)>>> {
+        const LIMIT: u64 = 4 * 1024 * 1024;
+        let mut map = std::collections::HashMap::new();
+        let has_any = self
+            .entries
+            .iter()
+            .any(|entry| entry.path.starts_with("__MACOSX/"));
+        if !has_any {
+            return Ok(map);
+        }
+
+        let file = File::open(&self.path)?;
+        let mut archive =
+            zip::ZipArchive::new(file).map_err(|e| PlicoError::Corrupt(e.to_string()))?;
+        for (idx, entry) in self.entries.iter().enumerate() {
+            let Some(target) = apple_double_target(&entry.path) else {
+                continue;
+            };
+            if entry.size > LIMIT {
+                continue;
+            }
+            let mut buffer = Vec::with_capacity(entry.size as usize);
+            let read = match password {
+                Some(pwd) => archive
+                    .by_index_decrypt(idx, pwd.as_bytes())
+                    .map_err(|_| PlicoError::BadPassword)
+                    .and_then(|mut handle| {
+                        handle
+                            .read_to_end(&mut buffer)
+                            .map_err(|e| PlicoError::Corrupt(e.to_string()))
+                    }),
+                None => archive
+                    .by_index(idx)
+                    .map_err(|e| PlicoError::Corrupt(e.to_string()))
+                    .and_then(|mut handle| {
+                        handle
+                            .read_to_end(&mut buffer)
+                            .map_err(|e| PlicoError::Corrupt(e.to_string()))
+                    }),
+            };
+            if read.is_err() {
+                continue;
+            }
+            let attrs = crate::xattr::parse_apple_double(&buffer);
+            if !attrs.is_empty() {
+                map.insert(target, attrs);
+            }
+        }
+        Ok(map)
+    }
+
     /// 工作线程的主循环：抢一条做一条，抢不到就退出。
     #[allow(clippy::too_many_arguments)]
     fn work(
@@ -275,6 +341,9 @@ impl ZipReader {
                 }
             }
             apply_metadata(&job.target, job.mode, job.mtime);
+            if !job.attrs.is_empty() {
+                crate::xattr::write(&job.target, &job.attrs);
+            }
             files.fetch_add(1, Ordering::Relaxed);
             options.mark_done(&job.name);
         }
@@ -403,6 +472,19 @@ struct Job {
     target: PathBuf,
     mode: Option<u32>,
     mtime: Option<i64>,
+    /// 同包 `__MACOSX/._name` 里带的扩展属性，写完文件后按顺序贴上去
+    attrs: Vec<(String, Vec<u8>)>,
+}
+
+/// `__MACOSX/a/b/._c.txt` → `a/b/c.txt`；不是 AppleDouble 记录就返回 None。
+fn apple_double_target(name: &str) -> Option<String> {
+    let rest = name.strip_prefix("__MACOSX/")?;
+    let (dir, base) = match rest.rfind('/') {
+        Some(at) => (&rest[..at + 1], &rest[at + 1..]),
+        None => ("", rest),
+    };
+    let base = base.strip_prefix("._")?;
+    Some(format!("{dir}{base}"))
 }
 
 /// 并行度：按 CPU 核数，但不为几条文件开一堆线程。

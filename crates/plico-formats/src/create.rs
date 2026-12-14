@@ -199,6 +199,11 @@ pub struct CreateOptions {
     ///
     /// 写完再切：产物是 `a.zip.001`、`a.zip.002`…，原归档不保留。
     pub split: Option<u64>,
+    /// 把扩展属性（Finder 彩色标签、下载来源、资源叉）一起写进包。
+    ///
+    /// zip 走 `__MACOSX/._name` 的 AppleDouble 记录，tar 走 pax 的
+    /// `SCHILY.xattr.*`；7z / RAR 没有放这些数据的地方，开着也不生效。
+    pub keep_xattrs: bool,
     /// 跳过 `.DS_Store`、`._*`、`__MACOSX` 这类 Mac 元数据，默认开——它们
     /// 在别的系统上是垃圾，进包里只会让人莫名多看到一堆点文件。
     pub exclude_mac: bool,
@@ -222,6 +227,7 @@ impl Default for CreateOptions {
             header_encryption: false,
             split: None,
             exclude_mac: true,
+            keep_xattrs: true,
             delete_source: false,
             each: false,
             verify: false,
@@ -858,9 +864,10 @@ fn write_zip(
     // PLICO_ZIP_SERIAL=1 走老的单线程库实现，留着做 A/B 对照。
     let serial = std::env::var_os("PLICO_ZIP_SERIAL").is_some();
     if !serial {
-        let entries: Vec<crate::zip_parallel::EntrySpec> = candidates
+        let mut entries: Vec<crate::zip_parallel::EntrySpec> = candidates
             .iter()
             .map(|item| crate::zip_parallel::EntrySpec {
+                data: None,
                 name: if item.is_dir {
                     format!("{}/", item.name)
                 } else {
@@ -876,8 +883,12 @@ fn write_zip(
                 },
                 mtime: item.mtime.map(|secs| secs as i64),
                 is_dir: item.is_dir,
+                is_metadata: false,
             })
             .collect();
+        if options.keep_xattrs {
+            append_apple_double(&mut entries, candidates);
+        }
         let password = options.password.as_deref().filter(|p| !p.is_empty());
         return crate::zip_parallel::write_parallel(
             archive,
@@ -1163,6 +1174,23 @@ fn append_all<W: Write>(
             continue;
         }
 
+        if options.keep_xattrs {
+            let attrs = crate::xattr::read(&item.source);
+            if !attrs.is_empty() {
+                let keys: Vec<(String, &[u8])> = attrs
+                    .iter()
+                    .map(|(name, value)| {
+                        (format!("SCHILY.xattr.{name}"), value.as_slice())
+                    })
+                    .collect();
+                builder
+                    .append_pax_extensions(
+                        keys.iter().map(|(k, v)| (k.as_str(), *v)),
+                    )
+                    .map_err(PlicoError::Io)?;
+            }
+        }
+
         let mut header = tar::Header::new_gnu();
         header.set_size(size_of(&item.source));
         header.set_mode(if options.preserve_mode { item.mode } else { 0o644 });
@@ -1192,6 +1220,68 @@ fn append_all<W: Write>(
         report.files += 1;
     }
     Ok(())
+}
+
+/// 给每个带扩展属性的文件补一条 `__MACOSX/…/._name` 的 AppleDouble 条目。
+///
+/// 这是 macOS 归档实用工具、ditto、bsdtar 共用的约定：解包方看到 `._x` 就知道
+/// 那是 `x` 的元数据，普通工具则把它当普通小文件忽略掉。
+fn append_apple_double(
+    entries: &mut Vec<crate::zip_parallel::EntrySpec>,
+    candidates: &[Candidate],
+) {
+    // macOS 认 `__MACOSX/` 这套约定要靠目录条目本身在场：只放 `._name` 而不放
+    // `__MACOSX/` 目录，ditto / 归档实用工具会把 `._name` 当成普通文件去解，
+    // 撞名后报 "File exists" 且属性不还原（实测如此）。
+    let mut sidecar_dirs: Vec<String> = vec!["__MACOSX/".to_string()];
+    let mut sidecars = Vec::new();
+    for item in candidates.iter().filter(|item| !item.is_dir) {
+        let attrs = crate::xattr::read(&item.source);
+        if attrs.is_empty() {
+            continue;
+        }
+        let payload = crate::xattr::build_apple_double(&attrs);
+        let (dir, base) = match item.name.rfind('/') {
+            Some(at) => (&item.name[..at + 1], &item.name[at + 1..]),
+            None => ("", item.name.as_str()),
+        };
+        if !dir.is_empty() {
+            // 有子目录时补 `__MACOSX/src/` 这类目录条目，保持与 ditto 同构
+            let mut prefix = String::from("__MACOSX/");
+            for segment in dir.split('/').filter(|part| !part.is_empty()) {
+                prefix.push_str(segment);
+                prefix.push('/');
+                if !sidecar_dirs.contains(&prefix) {
+                    sidecar_dirs.push(prefix.clone());
+                }
+            }
+        }
+        sidecars.push(crate::zip_parallel::EntrySpec {
+            name: format!("__MACOSX/{dir}._{base}"),
+            source: item.source.clone(),
+            data: Some(payload),
+            mode: 0o644,
+            mtime: item.mtime.map(|secs| secs as i64),
+            is_dir: false,
+            is_metadata: true,
+        });
+    }
+    // 目录先于目录里的记录：ditto 是按顺序建树的，目录条目排后面会被当成
+    // 已存在文件冲掉
+    let mut extra: Vec<crate::zip_parallel::EntrySpec> = sidecar_dirs
+        .into_iter()
+        .map(|dir| crate::zip_parallel::EntrySpec {
+            name: dir,
+            source: std::path::PathBuf::new(),
+            data: Some(Vec::new()),
+            mode: 0o40755,
+            mtime: None,
+            is_dir: true,
+            is_metadata: true,
+        })
+        .collect();
+    extra.extend(sidecars);
+    entries.extend(extra);
 }
 
 /// 边读边统计进度的适配器，tar 的 append_data 只接受 Read。

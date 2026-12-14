@@ -900,6 +900,7 @@ fn prepare_drag(
         // 拖拽要的是稳定路径，撞名直接覆盖上一次的残留
         conflict: ConflictPolicy::Overwrite,
         preserve_mode: false,
+        keep_xattrs: false,
         password,
         only: Some(entries.clone()),
         root_remap: None,
@@ -977,6 +978,7 @@ fn open_entry_externally(
         dest: dir.clone(),
         conflict: ConflictPolicy::Overwrite,
         preserve_mode: false,
+        keep_xattrs: false,
         password,
         only: Some(vec![entry.clone()]),
         root_remap: None,
@@ -1063,6 +1065,8 @@ fn create_archive(
     split: Option<u64>,
     // 跳过 .DS_Store / ._* 这类 Mac 元数据
     exclude_mac: Option<bool>,
+    // 把 Finder 标签、资源叉等扩展属性一起打进包（zip / tar 有效）
+    keep_xattrs: Option<bool>,
     // 归档成功后删除源
     delete_source: Option<bool>,
     // 每个源单独打一个包
@@ -1135,6 +1139,7 @@ fn create_archive(
                 && header_encryption.unwrap_or(false),
             split: split.filter(|size| *size > 0),
             exclude_mac: exclude_mac.unwrap_or(true),
+            keep_xattrs: keep_xattrs.unwrap_or(true),
             delete_source: delete_source.unwrap_or(false),
             each: each.unwrap_or(false),
             verify: verify.unwrap_or(false),
@@ -1330,6 +1335,7 @@ fn start_extract(
             dest: PathBuf::from(&dest),
             conflict: effective,
             preserve_mode: true,
+            keep_xattrs: true,
             password,
             only: only.clone(),
             root_remap: None,

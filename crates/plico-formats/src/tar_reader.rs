@@ -142,6 +142,19 @@ impl TarReader {
             };
             let stamp_mode = if options.preserve_mode { mode } else { None };
 
+            // pax 里的 `SCHILY.xattr.*` 就是打包时写进去的扩展属性，先收下来
+            let mut attrs: Vec<(String, Vec<u8>)> = Vec::new();
+            if options.keep_xattrs {
+                if let Ok(Some(extensions)) = item.pax_extensions() {
+                    for extension in extensions.flatten() {
+                        let key = extension.key().unwrap_or_default();
+                        if let Some(name) = key.strip_prefix("SCHILY.xattr.") {
+                            attrs.push((name.to_string(), extension.value_bytes().to_vec()));
+                        }
+                    }
+                }
+            }
+
             // 符号链接、硬链接、设备文件一律不还原：解压场景里它们几乎只用于逃逸
             if entry_type.is_symlink() || entry_type.is_hard_link() || entry_type.is_block_special()
             {
@@ -209,6 +222,9 @@ impl TarReader {
             )?;
 
             apply_metadata(&target, stamp_mode, mtime);
+            if !attrs.is_empty() {
+                crate::xattr::write(&target, &attrs);
+            }
             report.files += 1;
             options.mark_done(&path);
         }

@@ -25,9 +25,14 @@ use crate::zip_time::unix_to_dos_pair;
 pub struct EntrySpec {
     pub name: String,
     pub source: PathBuf,
+    /// 有些条目不是磁盘上的文件，而是现算出来的字节（`__MACOSX/._xxx` 这类
+    /// 元数据记录）。有值时就忽略 `source`，直接压这块内存。
+    pub data: Option<Vec<u8>>,
     pub mode: u32,
     pub mtime: Option<i64>,
     pub is_dir: bool,
+    /// 这条是元数据（`__MACOSX` 记录），不是用户要的条目：进度里的文件数不算它
+    pub is_metadata: bool,
 }
 
 /// 超过这个大小就落临时文件，避免几个大文件把内存吃满
@@ -194,7 +199,9 @@ pub fn write_parallel(
                 let entry = &entries[index];
                 let result = compress_entry(entry, index, level, password, &bytes_done, &cancel);
                 if result.is_ok() {
-                    files_done.fetch_add(1, Ordering::Relaxed);
+                    if !entries[index].is_metadata && !entries[index].is_dir {
+                        files_done.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
                 if tx.send(result).is_err() {
                     break;
@@ -227,7 +234,7 @@ pub fn write_parallel(
                         last = std::time::Instant::now();
                         on_progress(Progress {
                             files_done: files_done.load(Ordering::Relaxed),
-                            files_total,
+                            files_total, // 真实文件数，元数据条目不计
                             bytes_done: bytes_done.load(Ordering::Relaxed),
                             bytes_total,
                             current: latest_name.clone(),
@@ -287,6 +294,49 @@ fn compress_entry(
             method: 0,
             encrypted: false,
             compressed: Spool::Mem(Vec::new()),
+        });
+    }
+
+    if let Some(bytes) = &entry.data {
+        let mut hasher = crc32fast::Hasher::new();
+        hasher.update(bytes);
+        let mut spool = SpoolWriter::new(bytes.len() as u64 > MEMORY_LIMIT)
+            .map_err(|e| format!("建临时文件失败：{e}"))?;
+        // 元数据条目和普通条目走同一条加密链：标签属于隐私，不能漏在明文里
+        let sink = match password {
+            Some(pw) => {
+                let salt =
+                    crate::zip_aes::random_salt().map_err(|e| format!("取随机 salt 失败：{e}"))?;
+                let keys = crate::zip_aes::derive(pw.as_bytes(), &salt);
+                spool.write_all(&salt).map_err(|e| e.to_string())?;
+                spool.write_all(&keys.verify).map_err(|e| e.to_string())?;
+                Sink::Aes(crate::zip_aes::AesWriter::new(spool, &keys))
+            }
+            None => Sink::Plain(spool),
+        };
+        let mut sink = sink;
+        if level == 0 {
+            sink.write_all(bytes).map_err(|e| e.to_string())?;
+        } else {
+            let mut encoder = flate2::write::DeflateEncoder::new(
+                sink,
+                flate2::Compression::new(level.clamp(1, 8)),
+            );
+            encoder.write_all(bytes).map_err(|e| e.to_string())?;
+            sink = encoder.finish().map_err(|e| e.to_string())?;
+        }
+        let spool = sink.finish().map_err(|e| e.to_string())?;
+        return Ok(Done {
+            index,
+            name: entry.name.clone(),
+            is_dir: false,
+            mode: entry.mode,
+            mtime: entry.mtime,
+            crc: hasher.finalize(),
+            size: bytes.len() as u64,
+            method: if level == 0 { 0 } else { 8 },
+            encrypted: password.is_some(),
+            compressed: spool,
         });
     }
 

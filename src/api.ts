@@ -215,6 +215,8 @@ export interface CreateOptions {
   split?: number;
   /** 跳过 .DS_Store / ._* 这类 Mac 元数据，默认 true */
   excludeMac?: boolean;
+  /** 把 Finder 标签、资源叉等扩展属性一起打进包（zip / tar 有效），默认 true */
+  keepXattrs?: boolean;
   /** 归档成功后删除源 */
   deleteSource?: boolean;
   /** 每个源单独打一个包 */
@@ -247,6 +249,7 @@ export function createArchive(
     password: options.password,
     split: options.split,
     excludeMac: options.excludeMac,
+    keepXattrs: options.keepXattrs,
     deleteSource: options.deleteSource,
     each: options.each,
     verify: options.verify,

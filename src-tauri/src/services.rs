@@ -362,6 +362,7 @@ fn create_many(paths: &[PathBuf], format: &str) -> Result<PathBuf, String> {
         format,
         level: 6,
         preserve_mode: true,
+        keep_xattrs: true,
         solid: false,
         header_encryption: false,
         symlinks: plico_formats::SymlinkPolicy::Skip,

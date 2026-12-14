@@ -30,6 +30,9 @@ pub struct ExtractOptions {
     pub dest: PathBuf,
     pub conflict: ConflictPolicy,
     pub preserve_mode: bool,
+    /// 还原包里的扩展属性（Finder 标签、资源叉等）。zip 从 `__MACOSX/._name`
+    /// 取、tar 从 pax 的 `SCHILY.xattr.*` 取；找不到就什么都不做。
+    pub keep_xattrs: bool,
     pub password: Option<String>,
     /// 只解压这些条目（按归档内路径精确匹配）。`None` 表示整包解压。
     ///
@@ -65,6 +68,7 @@ impl ExtractOptions {
             dest: dest.into(),
             conflict: ConflictPolicy::default(),
             preserve_mode: true,
+            keep_xattrs: true,
             password: None,
             only: None,
             root_remap: None,
