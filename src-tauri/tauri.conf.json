@@ -14,10 +14,10 @@
       {
         "label": "main",
         "title": "Plico",
-        "width": 340,
-        "height": 310,
+        "width": 360,
+        "height": 430,
         "minWidth": 340,
-        "minHeight": 300,
+        "minHeight": 380,
         "center": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,

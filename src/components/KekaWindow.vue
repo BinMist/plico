@@ -434,6 +434,7 @@ function onTaskClick(task: Task) {
     </div>
 
     <div v-else class="empty">
+      <div class="empty-inner">
       <div class="empty-art">
         <svg width="54" height="56" viewBox="0 0 54 56" aria-hidden="true">
           <rect x="3" y="9" width="48" height="44" rx="7" fill="rgb(var(--ink-rgb) / 0.14)" />
@@ -456,6 +457,7 @@ function onTaskClick(task: Task) {
       <div class="empty-actions">
         <button type="button" class="pill" @click="pickCompress">{{ t("keka.empty.compress") }}</button>
         <button type="button" class="pill" @click="pickExtract">{{ t("keka.empty.extract") }}</button>
+      </div>
       </div>
     </div>
 
@@ -513,7 +515,9 @@ function onTaskClick(task: Task) {
 }
 
 .onboard {
-  width: 260px;
+  width: 100%;
+  max-width: 268px;
+  box-sizing: border-box;
   margin: 14px auto 0;
   padding: 10px 12px;
   border: 1px solid rgb(var(--ink-rgb) / 0.08);
@@ -531,6 +535,7 @@ function onTaskClick(task: Task) {
 .onboard-list {
   margin: 6px 0 8px;
   padding-left: 14px;
+  overflow-wrap: anywhere;
   color: rgb(var(--ink-rgb) / 0.6);
   font-size: 11px;
   line-height: 1.65;
@@ -873,11 +878,20 @@ function onTaskClick(task: Task) {
 .empty {
   flex: 1 1 auto;
   display: flex;
+  /* 内容比窗口高时能滚，而不是被 .keka 的 overflow:hidden 裁掉上下 */
+  overflow-y: auto;
+  padding: 0 16px;
+  text-align: center;
+}
+
+.empty-inner {
+  /* margin:auto 让内容在有余量时居中、不足时从顶部开始并保留滚动空间 */
+  margin: auto;
+  display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 0 24px 18px;
-  text-align: center;
+  width: 100%;
+  padding: 4px 0 14px;
 }
 
 .empty-art { margin-bottom: 12px; opacity: 0.9; }
@@ -896,7 +910,7 @@ function onTaskClick(task: Task) {
   color: rgb(var(--ink-rgb) / 0.4);
 }
 
-.empty-actions { display: flex; gap: 8px; }
+.empty-actions { display: flex; gap: 8px; margin-top: 14px; }
 
 .pill {
   height: 24px;

@@ -1495,8 +1495,8 @@ fn new_window(
         tauri::WebviewUrl::App("index.html".into()),
     )
     .title("Plico")
-    .inner_size(340.0, 310.0)
-    .min_inner_size(340.0, 300.0)
+    .inner_size(360.0, 430.0)
+    .min_inner_size(340.0, 380.0)
     .title_bar_style(tauri::TitleBarStyle::Overlay)
     .hidden_title(true);
     #[cfg(target_os = "macos")]

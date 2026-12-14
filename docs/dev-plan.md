@@ -990,3 +990,15 @@ Finder: Plugin <app.plico.desktop.FinderSync> ... must have pid! Extension reque
 值得注意：上一轮 P23 里 QuickLook 在 `/Applications/Probe.app` 是**真的被加载过的**（空格预览出过条目表）。现在同一套 appex 在 Plico.app 里被拒，说明成功条件里还有一个我们没定位到的变量（很可能与 PK23 时 Probe 的构造方式或签名状态有关）。**在定位清楚之前，不能声称两个扩展装好即可用。**
 
 留给下一步：对照 Probe 与当前包的差异（逐个字段比对 Info.plist、签名 flags、entitlements、目录结构、`SecStaticCodeCheckValidity` 结果），必要时抓 `pkd` 的 `--predicate 'process == "pkd"'` 全量日志看它到底拿哪条判据拒的。
+
+## 修：主窗太矮，首启引导卡与底部按钮被裁（2026-12-14）
+
+现象：默认 340×310 的窗口装不下「空态插图 + 标题 + 提示 + 引导卡 + 两个按钮 + 底栏」，`.keka` 的 `overflow: hidden` 把上下一起裁掉——引导卡右侧文字和「选择文件…／解压…」都被切。
+
+改法三处：
+
+- 窗口尺寸：默认 360×430、最小 340×380（`tauri.conf.json` 与 `lib.rs` 的主窗构建两处都要改——配置负责首次创建，代码里那处是运行时再开窗用的，只改一处会出现「新窗口是对的、首窗还是矮的」）。
+- 空态可滚：`.empty` 加 `overflow-y: auto`，内容包一层 `.empty-inner` 用 `margin: auto` 居中——有余量时居中，不够时从顶部开始并保留滚动空间，不会像 `justify-content: center` 那样把顶部裁掉。
+- 引导卡自适应宽度：`width: 100% / max-width: 268px`、`box-sizing: border-box`、列表项 `overflow-wrap: anywhere`；两个按钮加 `margin-top: 14px` 与卡片拉开。
+
+真机复验（`/Applications` 装新版）：引导卡三行文案完整、`知道了`、`选择文件…`、`解压…`、底栏 `v0.3.0` 与两个图标全部可见；设置窗（独立 760×540）内容区可滚、`完成` 常驻底部，无裁切。
