@@ -20,7 +20,9 @@ for ITEM in PlicoFinderSync.appex PlicoQuickLook.appex; do
 done
 
 echo "→ 停掉正在运行的旧实例"
-pkill -9 -f "^$DST/Contents/MacOS/Plico" 2>/dev/null || true
+# 老版本的二进制叫 plico（小写），只匹配 Plico 会留下旧实例和新实例
+# 同时存在，用户看到的可能还是旧构建。
+pkill -9 -f "^$DST/Contents/MacOS/[Pp]lico" 2>/dev/null || true
 sleep 1
 
 echo "→ 覆盖安装"
