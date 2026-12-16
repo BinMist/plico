@@ -105,22 +105,74 @@ fn extract(params: &HashMap<String, String>, zh: bool) -> Result<String, String>
 }
 
 fn compress(params: &HashMap<String, String>, zh: bool) -> Result<String, String> {
-    let src = required(params, "src")?;
+    // 单选用 `src`；多选时扩展会补 `src2`、`src3`…（URL 里同名参数会被收成一个，
+    // 所以按下标排开，名字顺序也就是 Finder 里的选中顺序）
+    let mut sources = Vec::new();
+    let mut index = 1usize;
+    loop {
+        let key = if index == 1 { "src".to_string() } else { format!("src{index}") };
+        match params.get(&key).filter(|value| !value.is_empty()) {
+            Some(path) => {
+                let path = PathBuf::from(path);
+                if !path.exists() {
+                    return Err(if zh {
+                        format!("找不到 {}", path.display())
+                    } else {
+                        format!("Not found: {}", path.display())
+                    });
+                }
+                sources.push(path);
+                index += 1;
+            }
+            // 缺少某一位就停：src2 之后断了不该继续找 src3
+            None => break,
+        }
+    }
+    if sources.is_empty() {
+        return Err("缺少参数 src".to_string());
+    }
+
+    // 格式：zip 默认，7z / tgz 由右键子菜单指定
+    let (format, suffix) = match params.get("format").map(|value| value.as_str()) {
+        Some("7z") => (OutputFormat::SevenZ, "7z"),
+        Some("tgz") | Some("tar.gz") | Some("targz") => (OutputFormat::TarGz, "tar.gz"),
+        _ => (OutputFormat::Zip, "zip"),
+    };
+
+    let first = &sources[0];
     let out = match params.get("out") {
         Some(path) => PathBuf::from(path),
         None => {
-            let name = src
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_else(|| if zh { "归档".into() } else { "Archive".into() });
-            src.parent()
+            let stem = if sources.len() > 1 {
+                first
+                    .parent()
+                    .and_then(|parent| parent.file_name())
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| if zh { "归档".into() } else { "Archive".into() })
+            } else {
+                let is_dir = first.is_dir();
+                let raw = first
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| if zh { "归档".into() } else { "Archive".into() });
+                if is_dir {
+                    raw
+                } else {
+                    Path::new(&raw)
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().to_string())
+                        .unwrap_or(raw)
+                }
+            };
+            first
+                .parent()
                 .unwrap_or_else(|| Path::new("."))
-                .join(format!("{name}.zip"))
+                .join(format!("{stem}.{suffix}"))
         }
     };
 
     let options = CreateOptions {
-        format: OutputFormat::Zip,
+        format,
         level: 6,
         preserve_mode: true,
         keep_xattrs: true,
@@ -136,14 +188,13 @@ fn compress(params: &HashMap<String, String>, zh: bool) -> Result<String, String
         each: false,
         verify: true,
     };
-    create(&out, &[src.clone()], &options, &mut |_| {}, &|| false)
-        .map_err(|err| {
-            if zh {
-                format!("压缩失败：{err}")
-            } else {
-                format!("Compression failed: {err}")
-            }
-        })?;
+    create(&out, &sources, &options, &mut |_| {}, &|| false).map_err(|err| {
+        if zh {
+            format!("压缩失败：{err}")
+        } else {
+            format!("Compression failed: {err}")
+        }
+    })?;
     Ok(if zh {
         format!("已创建 {}", out.display())
     } else {
@@ -174,10 +225,16 @@ pub fn active_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
 }
 
 fn notify(app: &AppHandle, message: String, failed: bool) {
-    // 窗口可能在最小化或已关，先把用户叫回来再看提示条
     let Some(window) = active_window(app) else {
         return;
     };
+    // 成功时不再把窗口拽到前台：右键压缩完，产物就落在 Finder 当前目录里，
+    // 用户眼睛还在 Finder 上。窗口本来就开着才顺手弹一条提示条。
+    // 失败必须叫回来——否则用户只看到「什么都没发生」。
+    let visible = window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false);
+    if !failed && !visible {
+        return;
+    }
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();

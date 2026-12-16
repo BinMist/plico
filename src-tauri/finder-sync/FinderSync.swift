@@ -20,6 +20,29 @@ class FinderSync: FIFinderSync {
         case openInPlico = 3
     }
 
+    /// 右键「用 Plico 压缩」下面的子项：格式跟 `urlcmd.rs` 里的解析一一对应
+    private enum Format: Int {
+        case zip = 10
+        case sevenZip = 11
+        case tarGz = 12
+
+        var suffix: String {
+            switch self {
+            case .zip: return "zip"
+            case .sevenZip: return "7z"
+            case .tarGz: return "tar.gz"
+            }
+        }
+
+        var key: String {
+            switch self {
+            case .zip: return "zip"
+            case .sevenZip: return "7z"
+            case .tarGz: return "tgz"
+            }
+        }
+    }
+
     override init() {
         super.init()
         // 监视整块磁盘：桌面、下载、外接盘都能命中，比逐个目录注册省事
@@ -42,13 +65,35 @@ class FinderSync: FIFinderSync {
         if let archive = singleArchive(in: items) {
             add(menu, L("extractHere"), action: .extractHere, tag: tag, argument: archive)
         }
-        if items.count == 1, let folder = singleFolder(in: items) {
-            add(menu, L("compressFolder"), action: .compress, tag: tag, argument: folder)
+        // 单个文件夹、单个普通文件、多选都能压；只有「选中的全是归档」时不给压缩项
+        let compressible = items.filter { !isArchive($0) }
+        if items.count == 1, singleFolder(in: items) != nil {
+            menu.addItem(compressMenu(title: L("compressFolder"), tag: tag))
         } else if items.count > 1 {
-            add(menu, String(format: L("compressMany"), items.count), action: .compress, tag: tag)
+            menu.addItem(compressMenu(title: String(format: L("compressMany"), items.count), tag: tag))
+        } else if compressible.count == 1 {
+            menu.addItem(compressMenu(title: L("compressFile"), tag: tag))
         }
         add(menu, L("openInPlico"), action: .openInPlico, tag: tag)
         return menu
+    }
+
+    /// 「用 Plico 压缩 ▸ zip / 7z / tar.gz」：Finder 里没有格式选择器，
+    /// 用子菜单给，默认项仍是 zip（跟拖到 Dock 图标的老行为一致）
+    private func compressMenu(title: String, tag: Int) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: title)
+        for (format, label) in [(Format.zip, L("compressZip")),
+                                (Format.sevenZip, L("compress7z")),
+                                (Format.tarGz, L("compressTarGz"))] {
+            let child = NSMenuItem(title: label, action: #selector(handle(_:)), keyEquivalent: "")
+            child.target = self
+            child.tag = Action.compress.rawValue
+            child.representedObject = ["tag": tag, "format": format.key] as [String: Any]
+            submenu.addItem(child)
+        }
+        item.submenu = submenu
+        return item
     }
 
     /// 菜单标题跟系统语言走：扩展跑在沙箱里读不到主 app 的偏好文件，
@@ -62,8 +107,16 @@ class FinderSync: FIFinderSync {
         case ("extractHere", false): return "Extract Here with Plico"
         case ("compressFolder", true): return "用 Plico 压缩此文件夹"
         case ("compressFolder", false): return "Compress This Folder with Plico"
-        case ("compressMany", true): return "用 Plico 压缩为 zip（%d 项）"
-        case ("compressMany", false): return "Compress %d Items to Zip with Plico"
+        case ("compressFile", true): return "用 Plico 压缩此文件"
+        case ("compressFile", false): return "Compress This File with Plico"
+        case ("compressMany", true): return "用 Plico 压缩为压缩包（%d 项）"
+        case ("compressMany", false): return "Compress %d Items with Plico"
+        case ("compressZip", true): return "压缩为 zip"
+        case ("compressZip", false): return "Compress as Zip"
+        case ("compress7z", true): return "压缩为 7z"
+        case ("compress7z", false): return "Compress as 7z"
+        case ("compressTarGz", true): return "压缩为 tar.gz"
+        case ("compressTarGz", false): return "Compress as tar.gz"
         case ("openInPlico", true): return "在 Plico 中打开"
         case ("openInPlico", false): return "Open in Plico"
         default: return key
@@ -92,19 +145,29 @@ class FinderSync: FIFinderSync {
                 "dest": archive.deletingLastPathComponent().path,
             ])
         case .compress:
-            guard let first = targets.first else { return }
-            let base = targets.count == 1 ? first : first.deletingLastPathComponent()
+            guard !targets.isEmpty else { return }
+            let format = ((sender.representedObject as? [String: Any])?["format"] as? String) ?? Format.zip.key
+            let suffix = format == "7z" ? "7z" : (format == "tgz" ? "tar.gz" : "zip")
+            let base = targets.count == 1 ? targets[0].deletingLastPathComponent() : targets[0].deletingLastPathComponent()
             let stem: String
             if targets.count == 1 {
-                stem = first.deletingPathExtension().lastPathComponent
+                let item = targets[0]
+                let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+                // 文件夹用目录名，普通文件去掉原后缀：「报告.pdf」→「报告.zip」
+                stem = isDir ? item.lastPathComponent : item.deletingPathExtension().lastPathComponent
             } else {
                 stem = base.lastPathComponent
             }
-            // 一组多选时打成一个包，名字取所在目录
-            send("compress", [
-                "src": first.path,
-                "out": base.appendingPathComponent("\(stem).zip").path,
-            ])
+            // 多选时把每一项都带上：urlcmd 侧按 src / src2 / src3… 收
+            var params: [String: String] = [
+                "src": targets[0].path,
+                "out": base.appendingPathComponent("\(stem).\(suffix)").path,
+                "format": format,
+            ]
+            for (index, url) in targets.dropFirst().enumerated() {
+                params["src\(index + 2)"] = url.path
+            }
+            send("compress", params)
         case .openInPlico:
             guard let first = targets.first else { return }
             let app = Bundle.main.bundleURL

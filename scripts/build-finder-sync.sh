@@ -37,7 +37,8 @@ swiftc -O \
   -application-extension \
   -framework Cocoa -framework FinderSync \
   -o "$APPEX/Contents/MacOS/PlicoFinderSync" \
-  "$SRC/FinderSync.swift"
+  "$SRC/FinderSync.swift" \
+  "$SRC/main.swift"
 
 cp "$SRC/Info.plist" "$APPEX/Contents/Info.plist"
 

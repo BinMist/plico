@@ -1572,3 +1572,20 @@ let force_zip64 = std::env::var_os("PLICO_FORCE_ZIP64").is_some();
 - flate2 后端显式锁 `zlib-rs`；性能复测改用 release（早前 debug 测出的「zip 慢 10 倍」是构建模式假象）。128 MiB 不可压：Plico zip 2.39 s（ditto 2.48 s）、7z 6.37 s（7zz 6.89 s）、tar.gz 1.70 s（bsdtar 2.30 s）；解包 zip 0.28 s（ditto 0.74 s）、7z 0.26 s（7zz 2.46 s）。
 - 新增 `crates/plico-formats/tests/sevenzip_listfile.rs`；`tests/batch.rs` 条目数断言按「7z 包内不含非空目录条目」的新口径调整。
 - 遗留：`--symlinks store` 对 7z 尚未真正生效（`collect` 里 Store 与 Skip 同分支），已写进报告待修。
+
+## P37 Finder 右键菜单（2026-12-16）
+
+目标：在访达里直接右键选「用 Plico 压缩」，不用先开 App。此前右键能看到的「服务 ▸ 用 Plico 压缩」来自主 App 的 `NSServices`，能力只有「压成 zip、不带格式选择」。
+
+**做了什么**
+
+- `FinderSync.swift`：`menu(for:)` 支持单个文件夹 / 单个普通文件 / 多选三种压缩入口；新增 `compressMenu` 子菜单，格式为 zip / 7z / tar.gz；归档文件不给压缩项，只给「用 Plico 解压到此处」；另外补了「在 Plico 中打开」。菜单文案跟系统语言走（扩展在沙箱里读不到 App 内的语言偏好）。
+- `urlcmd.rs`：`plico://compress` 支持 `src` / `src2` / `src3`… 多源 + `format`（`7z` / `tgz` / 其它按 zip），默认输出名按「单文件去后缀、单目录用目录名、多选用父目录名」生成；成功后不再把窗口叫到前台（失败仍然叫回来）。
+- 扩展加载根因：appex 的入口必须是 Foundation 的 `NSExtensionMain`，用 `NSApplicationMain` 时进程能活下来（`pgrep` 有命中、`pluginkit` 显示启用），但扩展对象从未被创建，Finder 拿不到菜单。`main.swift` 改成 `@_silgen_name("NSExtensionMain")` 后菜单立刻出现。
+
+**验证（GUI，实机）**
+
+- 右键 `a.txt`：出现 `用 Plico 压缩此文件 ▸ 压缩为 zip / 压缩为 7z / 压缩为 tar.gz` 与 `在 Plico 中打开`；点「压缩为 zip」后 `a (1).zip` 落在同目录（原有 `a.zip` 已存在，Plico 自动加序号），主窗口没有抢前台。
+- 右键 `a.zip`：只有 `用 Plico 解压到此处` 与 `在 Plico 中打开`，没有压缩项。
+- 归档文件在图标上出现「归档」徽标（badge），非归档文件没有。
+- `npm run check` 全绿（注意：`cargo test -p plico-formats --test batch` 需要 `PLICO_7ZZ`，否则三条 7z 用例会假失败）。

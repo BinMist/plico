@@ -12,6 +12,17 @@
   <string>app.plico.desktop.FinderSync</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
+  <!-- Finder Sync 是「带 NSApplication 的 app 型扩展」：缺这几个键时
+       pluginkit 能注册、Finder 也能唤起，但进程起来就退（pid 0），
+       日志里只剩一句 Connection init failed / must have pid! -->
+  <key>CFBundleSupportedPlatforms</key>
+  <array>
+    <string>MacOSX</string>
+  </array>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
   <key>CFBundleName</key>
   <string>PlicoFinderSync</string>
   <key>CFBundlePackageType</key>
@@ -24,6 +35,8 @@
   <string>12.0</string>
   <key>NSExtension</key>
   <dict>
+    <key>NSExtensionAttributes</key>
+    <dict/>
     <key>NSExtensionPointIdentifier</key>
     <string>com.apple.FinderSync</string>
     <key>NSExtensionPrincipalClass</key>
