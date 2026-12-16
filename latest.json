@@ -1,11 +1,11 @@
 {
-  "version": "0.3.1",
-  "notes": "修一个只有真更新过才会撞上的问题：应用内更新是整包替换，更新完 macOS 会把快速预览扩展记成「未启用」，空格预览失效。0.3.1 起每次换版本会自己重新登记并启用两个访达扩展（用户手动关掉的不会被强行打开）。除此之外与 0.3.0 相同。",
-  "pub_date": "2026-12-14T04:58:10Z",
+  "version": "0.3.2",
+  "notes": "新增访达右键菜单：在文件或文件夹上右键即可「用 Plico 压缩」，可选 zip / 7z / tar.gz，多选会打成一个包；归档文件右键给「用 Plico 解压到此处」。压缩完成后不再抢前台，只在失败时把窗口叫回来。归档文件在访达里还会带「归档」角标。",
+  "pub_date": "2026-12-16T03:29:17Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbUNuYUUxcTlnUVdSRnVQYWNZZ0hlVmRVeDc2eHVHL3BmdHVha0VRYnNWWlFHRWFmMU1YL0tHcjR1Y2JIQzVvTm5KbjlPNHhqbjRxOHJ3aHYrbEhybk9pV1dmRFEzcGdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI0MjkwCWZpbGU6UGxpY29fMC4zLjFfYWFyY2g2NC5hcHAudGFyLmd6CmRUUktMQXpxY1krdlRkV0I0aTAwQ09JakVTQ0JlRTgwQjVEVS9GNzBrSUNMSjF5OG1WbFM0SThLMXgrTnAycnJESWF5NWxxU1RPZjRMUzArTURhNkFRPT0K",
-      "url": "https://gitee.com/binsail/plico/releases/download/v0.3.1/Plico_0.3.1_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbUNuYUUxcTlnUVN6TGtMM09HTFZFSThvdW9sR2NKaUNxWkg2K1lNTmdTdWE0MVAyWDVHdlhNRlkySUlhQ0FrMGVrb1o4am1IUEdsUFhtNEI5eUJkU3NoNkMxUkNNZUF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MzkxNzU3CWZpbGU6UGxpY29fMC4zLjJfYWFyY2g2NC5hcHAudGFyLmd6CndQRGNiZVRjY0Z5T2F2dmpNL3kvblgvZFN2ck5ZNllvZTlvK1QrUjI4TkZ3MDQwK0l0clUvS0lVSHp4Zm1Lc2ZlZXJJNnNhKzBxcDZidEl3bWZwOEFBPT0K",
+      "url": "https://gitee.com/binsail/plico/releases/download/v0.3.2/Plico_0.3.2_aarch64.app.tar.gz"
     }
   }
 }
