@@ -360,7 +360,11 @@ fn create_each(
             }
             // 取消是用户的意图，整批停在这里
             Err(PlicoError::Cancelled) => return Err(PlicoError::Cancelled),
-            Err(_) => merged.failed += 1,
+            Err(err) => {
+                // 单个源的失败原因别吞掉：批量建包最难查的就是「少了一个包」
+                eprintln!("plico: 建包失败 {}：{err}", source.display());
+                merged.failed += 1;
+            }
         }
     }
 

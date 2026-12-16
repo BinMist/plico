@@ -26,6 +26,9 @@ use plico_core::{PlicoError, Progress, Result};
 
 use crate::create::{resolve_output_path, CreateOptions, CreateReport, SymlinkPolicy};
 
+/// 同进程内多线程建包时给临时清单文件编号，避免名字撞车。
+static LIST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn find_7zz() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("PLICO_7ZZ") {
         let path = PathBuf::from(explicit);
@@ -164,8 +167,12 @@ pub fn write_with_7zz(
         .into_iter()
         .partition(|name| name.chars().all(|ch| (ch as u32) <= 0xFFFF && ch != '\n' && ch != '\r'));
     let list_path = std::env::temp_dir().join(format!(
-        "plico-7z-{}-{}.list",
+        // 名字里必须有自增序号：只靠 pid + 纳秒不够，同进程两个线程可能拿到同一个纳秒，
+        // 于是清单文件互相覆盖，先跑完的那个 remove_file 把另一个正在读的清单删掉，
+        // 7zz 就报 `errno=2` 退出 1（tests/batch.rs 曾因此偶发少一个包）。
+        "plico-7z-{}-{}-{}.list",
         std::process::id(),
+        LIST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())

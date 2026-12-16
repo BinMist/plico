@@ -1589,3 +1589,7 @@ let force_zip64 = std::env::var_os("PLICO_FORCE_ZIP64").is_some();
 - 右键 `a.zip`：只有 `用 Plico 解压到此处` 与 `在 Plico 中打开`，没有压缩项。
 - 归档文件在图标上出现「归档」徽标（badge），非归档文件没有。
 - `npm run check` 全绿（注意：`cargo test -p plico-formats --test batch` 需要 `PLICO_7ZZ`，否则三条 7z 用例会假失败）。
+
+**发布前抓到的一个真 bug（0.3.2 修）**
+
+批量建 7z 时临时清单文件叫 `plico-7z-<pid>-<纳秒>.list`。同一进程里两个线程同时建包，纳秒可能相同 → 清单文件撞车，先跑完的那个 `remove_file` 把另一个正在读的清单删掉，7zz 报 `errno=2` 退出 1，结果就是「三个源只出了两个包」。`cargo test --workspace` 因为多测试并行跑，大约三成概率复现。改成 `plico-7z-<pid>-<自增序号>-<纳秒>.list` 后连跑 8 轮全绿。另外 `create_each` 里单个源的失败原因不再被吞掉（原来是 `Err(_)`），现在会打印到 stderr，少一个包时能看到 7zz 的原话。
