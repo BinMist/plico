@@ -1593,3 +1593,11 @@ let force_zip64 = std::env::var_os("PLICO_FORCE_ZIP64").is_some();
 **发布前抓到的一个真 bug（0.3.2 修）**
 
 批量建 7z 时临时清单文件叫 `plico-7z-<pid>-<纳秒>.list`。同一进程里两个线程同时建包，纳秒可能相同 → 清单文件撞车，先跑完的那个 `remove_file` 把另一个正在读的清单删掉，7zz 报 `errno=2` 退出 1，结果就是「三个源只出了两个包」。`cargo test --workspace` 因为多测试并行跑，大约三成概率复现。改成 `plico-7z-<pid>-<自增序号>-<纳秒>.list` 后连跑 8 轮全绿。另外 `create_each` 里单个源的失败原因不再被吞掉（原来是 `Err(_)`），现在会打印到 stderr，少一个包时能看到 7zz 的原话。
+
+## P38 开源到 GitHub（2026-12-22）
+
+- 许可证定为 MIT（`LICENSE`），版权行写 BinSail。
+- 仓库不再携带 7-Zip 的 `7zz` 二进制与 `docs/Plico-Logo-variants/` 设计稿：前者改成 `scripts/fetch-7zz.sh`（`npm run fetch-7zz`）从 7-zip.org 拉取，`build-app.sh` 打包前会自动调用；后者是 7.8 MB 的过程稿，发布用图标已固化在 `src-tauri/icons`。两者都进了 `.gitignore`。
+- 注意历史：`0b72c2d` 之前的提交里仍含 5.4 MB 的 7zz blob（当时随包分发、附了 LGPL 文本）。不重写历史是因为远端已有 v0.3.0–v0.3.2 的 tag 与 Release，重写会让这些指向对不上。
+- GitHub 仓库 `BinMist/plico`（public），topics：macos / tauri / rust / vue / zip / 7z / compression / finder-extension / quicklook。推送用 SSH（本机 `id_ed25519` 已加到账号），`origin` 仍是 Gitee、upstream 保持 `origin/main`，GitHub 用 `git push github main`。
+- 发行与更新通道不动：dmg 与 `latest.json` 仍在 Gitee Release。

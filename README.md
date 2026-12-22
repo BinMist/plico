@@ -18,6 +18,11 @@ npm run check         # 一键回归：依赖准备 → Rust 测试 → 前端�
 
 `npm run check` 会自己把 7zz 与 rar 下载到 `~/.cache/plico-test`；没有 rar 时相关用例跳过，不会假装通过。
 
+## 仓库与发行
+
+- 代码、提交历史、问题跟踪以 GitHub 为主仓：<https://github.com/BinMist/plico>
+- 发行包与自动更新仍走 Gitee：<https://gitee.com/binsail/plico/releases>。更新器读的 `latest.json` 放在 Gitee 的 raw 地址上，已装 0.3.x 的用户靠它升级，所以下载渠道没跟着搬。两边的 `main` 保持同一个提交。
+
 ## 许可证
 
 代码以 [MIT](LICENSE) 许可发布。
