@@ -36,6 +36,9 @@ if [[ "$WITH_KEYS" == "1" ]]; then
 fi
 
 echo "== 1/3 打包 app（${VERSION}）"
+# 仓库里不含 7zz 二进制（见 scripts/fetch-7zz.sh 里的说明），缺了就补上再打包，
+# 否则 tauri 会静默地把 Resources/binaries/7zz 漏掉
+./scripts/fetch-7zz.sh
 npm run tauri build -- --bundles app
 
 echo "== 2/3 注入 Finder Sync + QuickLook 扩展"

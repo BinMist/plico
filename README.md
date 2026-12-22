@@ -2,6 +2,34 @@
 
 macOS 归档工具。拖进来就压，拖进来就解——窗口里只有任务，没有列表。
 
+Rust + Tauri 2 + Vue 3。读 zip / 7z / tar 家族 / gz·bz2·xz·zst·lzma·lz·br·lz4 / RAR / ISO，写 zip（AES-256）/ 7z（可连文件名加密）/ tar 家族 / 单文件流。界面按 Keka 的形态做，另外带访达右键菜单与快速预览扩展。
+
+## 快速开始
+
+需要 Xcode 命令行工具、Node 20+、Rust stable。
+
+```bash
+npm install
+npm run fetch-7zz     # 拉取随包分发的 7zz（仓库不含该二进制）
+npm run tauri dev     # 起窗口
+npm run app           # 出一条能直接装的 app（含两个扩展 + 签名 + 自检）
+npm run check         # 一键回归：依赖准备 → Rust 测试 → 前端类型检查
+```
+
+`npm run check` 会自己把 7zz 与 rar 下载到 `~/.cache/plico-test`；没有 rar 时相关用例跳过，不会假装通过。
+
+## 许可证
+
+代码以 [MIT](LICENSE) 许可发布。
+
+仓库**不包含** 7-Zip 的 `7zz` 二进制，构建时由 `scripts/fetch-7zz.sh` 从 7-zip.org 下载。该二进制不适用上面的 MIT 许可：它是 LGPL-2.1（含 unRAR 限制）的第三方程序，对应许可证原文在 `src-tauri/binaries/7zz-License.txt` 与 `LGPL-2.1.txt`，随发布产物一起分发。RAR 的写入需要系统安装 RARLAB 的 `rar` 命令行，本仓库不分发。
+
+产品名与图标不在 MIT 授权范围内。
+
+---
+
+以下是开发过程中的实现笔记，按版本累积：
+
 当前是 P6，主窗口按 Keka 的形态重做：340×310 的任务队列窗口，右上角一颗格式按钮，其余都在设置里。拖入文件/文件夹按当前格式压到旁边，拖入压缩包直接解到它所在目录；多个任务可以并存，每个任务一条细进度条和一颗取消按钮。往日的归档列表、目录树、预览、多选批量、拖拽导出全都撤掉了——Plico 回到"压缩器"，引擎没变，命令行也没变。
 
 ## 结构

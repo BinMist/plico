@@ -7,3 +7,7 @@ src-tauri/gen/
 # 误生成的截图（按窗口 ID 命名）
 75039
 docs/Plico-Logo-variants.zip
+# 第三方二进制与品牌源文件不进仓库：前者由 scripts/fetch-7zz.sh 按需拉取，
+# 后者是设计过程稿（7.8 MB 的 PNG），发布用的图标已固化在 src-tauri/icons
+src-tauri/binaries/7zz
+docs/Plico-Logo-variants/

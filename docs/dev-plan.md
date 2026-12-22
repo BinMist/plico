@@ -1233,7 +1233,7 @@ let use_7zz = format == SevenZ && find_7zz().is_some();
 
 - 32px 缩略图单独放大看过：盒体轮廓、P、箭头都还认得出，没有糊成一团。
 - 装进 `/Applications` 后 `Contents/Resources/icon.icns` 与源文件 MD5 一致，Dock 侧已刷新（旧实例被杀掉重开）。
-- 素材本身 7.8 MB，随仓库带走；重复的 `Plico-Logo-variants.zip` 已写进 `.gitignore`。
+- 素材本身 7.8 MB。0.3.2 之后开源仓库不再携带这些设计过程稿（`docs/Plico-Logo-variants/` 已进 `.gitignore`），发布用的图标固化在 `src-tauri/icons`。
 
 ### 已知边界
 

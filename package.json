@@ -10,7 +10,8 @@
     "tauri": "tauri",
     "app": "bash scripts/build-app.sh",
     "install-app": "bash scripts/install-app.sh",
-    "check": "bash scripts/check.sh"
+    "check": "bash scripts/check.sh",
+    "fetch-7zz": "bash scripts/fetch-7zz.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.5",
