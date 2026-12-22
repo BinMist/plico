@@ -50,7 +50,7 @@ fail() { echo "  ✗ $1" >&2; exit 1; }
 
 for ITEM in PlicoFinderSync.appex PlicoQuickLook.appex; do
   P="$APP/Contents/PlugIns/$ITEM"
-  [[ -d "$P" ]] || fail "缺少 $ITEM（装配没生效）"
+  [[ -d "$P" ]] || fail "缺少 ${ITEM}（装配没生效）"
   codesign --verify --strict "$P" >/dev/null 2>&1 || fail "$ITEM 签名校验不过"
   # 先收全再匹配：`codesign ... | grep -q` 会在 grep 提前退出时把 codesign 打成
   # SIGPIPE，配合 pipefail 整条流水线就是 141，看起来像「没有 app-sandbox」

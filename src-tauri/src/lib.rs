@@ -1633,8 +1633,8 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<BuiltMenu> {
                 .name(Some("Plico"))
                 .version(Some(info.version.to_string()))
                 .copyright(Some("© 2026 binsail"))
-                .website(Some("https://gitee.com/binsail/plico"))
-                .website_label(Some("gitee.com/binsail/plico"))
+                .website(Some("https://github.com/BinMist/plico"))
+                .website_label(Some("github.com/BinMist/plico"))
                 .build(),
         ),
     )?;
@@ -1796,12 +1796,12 @@ fn on_menu_click(app: &tauri::AppHandle, id: &str) {
         }
         "open-love" => {
             let _ = std::process::Command::new("open")
-                .arg("https://gitee.com/binsail/plico")
+                .arg("https://github.com/BinMist/plico")
                 .spawn();
         }
         "open-thanks" => {
             let _ = std::process::Command::new("open")
-                .arg("https://gitee.com/binsail/plico#第三方组件")
+                .arg("https://github.com/BinMist/plico#第三方组件")
                 .spawn();
         }
         "bring-front" => {
@@ -1812,7 +1812,7 @@ fn on_menu_click(app: &tauri::AppHandle, id: &str) {
         }
         "open-help" => {
             let _ = std::process::Command::new("open")
-                .arg("https://gitee.com/binsail/plico#readme")
+                .arg("https://github.com/BinMist/plico#readme")
                 .spawn();
         }
         _ => {}

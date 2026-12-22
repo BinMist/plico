@@ -18,10 +18,20 @@ npm run check         # 一键回归：依赖准备 → Rust 测试 → 前端�
 
 `npm run check` 会自己把 7zz 与 rar 下载到 `~/.cache/plico-test`；没有 rar 时相关用例跳过，不会假装通过。
 
+## 下载
+
+两个渠道，同一份构建（都从同一次 `scripts/release.sh` 产出、同一个签名）：
+
+- GitHub Releases：<https://github.com/BinMist/plico/releases>（有 `latest.json` 里的版本说明）
+- Gitee Releases：<https://gitee.com/binsail/plico/releases>
+
+只提供 Apple Silicon（arm64）的 dmg。没有 Developer ID 公证，首次打开被拦时右键 → 打开。
+
 ## 仓库与发行
 
 - 代码、提交历史、问题跟踪以 GitHub 为主仓：<https://github.com/BinMist/plico>
-- 发行包与自动更新仍走 Gitee：<https://gitee.com/binsail/plico/releases>。更新器读的 `latest.json` 放在 Gitee 的 raw 地址上，已装 0.3.x 的用户靠它升级，所以下载渠道没跟着搬。两边的 `main` 保持同一个提交。
+- 应用内「检查更新」仍读 Gitee 的 `latest.json`：已装的 0.3.x 靠这个地址升级，换掉会让老用户断更。GitHub 那边的 `main` 与 Gitee 保持同一个提交，`scripts/release.sh` 发版时会同时往两处 Release 上传产物。
+- 本地两个远端：`origin` = Gitee，`github` = GitHub。`git push origin main && git push github main` 保持同步。
 
 ## 许可证
 

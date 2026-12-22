@@ -1601,3 +1601,11 @@ let force_zip64 = std::env::var_os("PLICO_FORCE_ZIP64").is_some();
 - 注意历史：`0b72c2d` 之前的提交里仍含 5.4 MB 的 7zz blob（当时随包分发、附了 LGPL 文本）。不重写历史是因为远端已有 v0.3.0–v0.3.2 的 tag 与 Release，重写会让这些指向对不上。
 - GitHub 仓库 `BinMist/plico`（public），topics：macos / tauri / rust / vue / zip / 7z / compression / finder-extension / quicklook。推送用 SSH（本机 `id_ed25519` 已加到账号），`origin` 仍是 Gitee、upstream 保持 `origin/main`，GitHub 用 `git push github main`。
 - 发行与更新通道不动：dmg 与 `latest.json` 仍在 Gitee Release。
+
+## P39 GitHub 变成第二个下载源（2026-12-22）
+
+- GitHub Release `v0.3.2` 已建，资产是 Gitee 那两份同一构建：`Plico_0.3.2_aarch64.dmg` 与 `Plico_0.3.2_aarch64.app.tar.gz`（各 11 MB）。下载地址 `https://github.com/BinMist/plico/releases/download/v0.3.2/...`，实测 200、11,527,570 字节。
+- `scripts/release.sh` 加了 GitHub 段：按 tag 找 Release，没有就用 notes + 安装说明建一个；上传前先查同名资产（GitHub 重复 POST 会 422），已存在就跳过；令牌从钥匙串 `security find-internet-password -s github.com -w` 取，没有就只发 Gitee，不中断。结尾补了 `git push github main`（远端不存在则跳过）。用 `TAG=v0.3.2` 跑过这段，两个资产都正确识别为「已存在，跳过」。
+- 应用内「检查更新」**没有**改：还是 Gitee 的 `latest.json`，因为 0.3.x 已装用户靠它升级。要双源得发 0.3.3（`tauri.conf` 的 endpoints 加一条，`latest.json` 得按源各出一份，否则 GitHub 那份仍指向 Gitee 下载地址）。
+- 应用内帮助/关于/爱心的链接从 Gitee 改到 GitHub（`lib.rs` 五处），下次发版生效。
+- 踩坑：`echo "... $TAG（中文括号"` 在 macOS 自带的 bash 3.2 里会把全角括号的字节吃进变量名，报 `TAG?: unbound variable`。以后变量后面紧跟中文一律写 `${TAG}`。
